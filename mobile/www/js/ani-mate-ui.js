@@ -6,7 +6,7 @@
     'use strict';
 
     // === VERSION (updated by CI on release builds) ===
-    const APP_VERSION = '0.7.4';
+    const APP_VERSION = '0.7.5';
     const GITHUB_REPO = 'YASADevStudio/ani-mate';
 
     // === STATE ===
@@ -2729,6 +2729,12 @@
     const CHANGELOG_NOTE = "Scrolling is fixed -- the browse grid was growing instead of scrolling, so anything past the first screenful could not be reached. Cards are a uniform size now. And sync is here: one optional account keeps your list, your history and your place in every episode the same on your computer and your phone, with no email and no password.";
 
     const CHANGELOG = [
+        "RELEASES shows its cards again. The schedule comes from AniList, which answers 30 questions a minute, and ANI-MATE was spending them all on covers. When the schedule cannot be read right now you get the last copy with the time it was read, and it comes back by itself",
+        "The tabs fit the screen. CONTINUE and RELEASES were running into each other, and the sync button was pushed off the edge",
+        "FAVS covers are all one size. Some were drawing at more than twice the size of the rest",
+        "CONTINUE shows covers. A show whose cover has not arrived yet keeps an empty box, so the list stays lined up, and the cover drops in when it arrives",
+        "DAILY loads a cover for every show. Shows past the fifteenth never got one",
+        "Search results say what they are: series, short series or movie. Every result used to say SERIES",
         "One panel at a time when the app starts. The sync question no longer sits on top of the update box or the what's-new list, where it could hide the UPDATE NOW button",
         "When an update cannot be installed, the update box now says why, with the buttons to try again right under it. It used to say only that the update failed",
         "The update box shows what is new in plain sentences. It was showing the release page's formatting marks and stopping in the middle of a sentence",

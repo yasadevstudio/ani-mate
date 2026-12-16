@@ -2122,7 +2122,7 @@
                     <div class="player-splash-title">ANI-MATE</div>
                     <div class="player-splash-sub">FREE ANIME FOR ALL</div>
                     <div class="player-splash-tagline" style="font-family:'Jura',sans-serif;font-size:12px;color:var(--text-dim);margin-top:8px;letter-spacing:1px">Stream 95% of all anime ever made</div>
-                    <div class="player-splash-ver">v0.7.4 // YASA SYSTEMS ACTIVE</div>
+                    <div class="player-splash-ver">v0.7.5 // YASA SYSTEMS ACTIVE</div>
                 </div>
                 <div class="episode-grid-container glass" id="episode-grid-container" style="display:none">
                     <button class="show-back-btn" id="show-back-btn" title="Back to what you were browsing">&laquo; BACK TO RESULTS</button>
@@ -5339,11 +5339,19 @@
     }
 
     // === CHANGELOG POPUP ===
-    const APP_VERSION = '0.7.4';
+    const APP_VERSION = '0.7.5';
     // Optional line shown above the list in the update popup. Empty string hides it.
     const CHANGELOG_NOTE = "Scrolling is fixed -- the browse grid was growing instead of scrolling, so anything past the first screenful could not be reached. Cards are a uniform size now. And sync is here: one optional account keeps your list, your history and your place in every episode the same on your computer and your phone, with no email and no password.";
 
     const CHANGELOG = [
+        "RELEASES shows its cards again. The schedule comes from AniList, which answers 30 questions a minute, and ANI-MATE was spending them all on covers. When the schedule cannot be read right now you get the last copy with the time it was read, and it comes back by itself",
+        "SORT, TYPE and GENRE work on every tab. Picking a type used to empty RELEASES, FAVS and CONTINUE. When a filter hides everything it says so, with a SHOW ALL button",
+        "Covers keep arriving after a list is drawn. A card still waiting for its cover shows the show's name where a blank box used to be, and CONTINUE has covers now",
+        "A new show with one episode out is listed as a series. It was being called a movie until its second episode aired",
+        "Searching apothecary diaries opens season 1 again. It was opening season 2",
+        "A franchise card counts seasons apart from films and specials: 2 SEASONS +40 means two seasons and forty extras. One Piece was being shown as more than forty seasons",
+        "A release card always shows its air time. A long format name used to push it off the card",
+        "If an update fails to download, ANI-MATE tells you. It used to do nothing you could see",
         "This release is for the phone app: its start-up panels, its update box and the way it starts. Nothing changes on the desktop",
         "Subtitles: when an episode's first English track is only on-screen signs, ANI-MATE now shows the full English subtitles the same servers list. It was falling back to a transcript of the English dub, which on some episodes put nothing on screen for the first two minutes",
         "Scrolling works again. Favorites, search, daily, releases and continue all share one container, and it was growing to fit its contents instead of scrolling -- so everything past the first screenful was simply unreachable",
