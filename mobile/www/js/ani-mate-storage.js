@@ -176,10 +176,14 @@ async function addToHistory(entry) {
             rec.playback_time = entry.playback_time;
             rec.playback_episode = ep;
         }
+        /* The cover the show was opened with stays on the row, so CONTINUE can draw it
+         * with no question to anyone. Sync neither sends nor drops it (watchFromSync
+         * starts from the row that is here). */
+        if (entry.cover) rec.cover = entry.cover;
         history.splice(existing, 1);
         history.unshift(rec);
     } else {
-        history.unshift({
+        const rec = {
             anime_id: entry.anime_id,
             title: entry.title,
             episode: ep,
@@ -190,7 +194,9 @@ async function addToHistory(entry) {
             total_episodes: entry.total_episodes || null,
             playback_time: entry.playback_time || 0,
             playback_episode: ep
-        });
+        };
+        if (entry.cover) rec.cover = entry.cover;
+        history.unshift(rec);
     }
 
     if (history.length > 100) history.length = 100;
@@ -250,7 +256,7 @@ async function getContinueList() {
             const resumeEpisode = hasResumePosition ? h.playback_episode || h.episode : String(nextEp);
             const resumeTime = hasResumePosition ? h.playback_time : 0;
 
-            return {
+            const item = {
                 anime_id: h.anime_id,
                 title: h.title,
                 episode: h.episode,
@@ -262,6 +268,11 @@ async function getContinueList() {
                 mode: h.mode,
                 timestamp: h.timestamp
             };
+            /* What the row knows about its show goes with it: CONTINUE draws a cover. */
+            if (h.title_english) item.title_english = h.title_english;
+            if (h.cover) item.cover = h.cover;
+            if (h.anilist_id) item.anilist_id = h.anilist_id;
+            return item;
         });
 }
 
@@ -300,6 +311,18 @@ async function removeFavorite(id) {
 }
 
 // Export storage functions
+/* ⛔ NOTHING HERE WRITES A COVER INTO A STORED ROW IN THE BACKGROUND, AND NOTHING SHOULD.
+ * The page learns covers after a list is drawn (the cover fill in ani-mate-ui.js). A
+ * first version wrote what it learned onto the stored favorite and history row. For a
+ * favorite that is an EDIT as far as sync can tell (the cover is a column it sends), and
+ * an edit overrules a removal made on another device: a show removed on one phone came
+ * back on both (tests/dom-phone.test.js, "a removal stays removed", 2026-12-15). And
+ * every writer here reads the whole list, changes it and writes it back, so one more
+ * writer on a timer is one more way to undo what a tap just did.
+ * A stored row with no cover is drawn with the one that is kept for its show
+ * (API.keptFor, at draw time), and a history row takes its cover when an episode is
+ * played (addToHistory), a write that happens anyway. */
+
 window.Storage = {
     loadHistory,
     saveHistory,

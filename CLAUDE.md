@@ -121,6 +121,24 @@ Every release MUST update ALL of the following in a SINGLE commit before push + 
    > about what a user deleted.** This is the same class of mistake as item 7, with data
    > loss instead of a stale version string as the symptom.
 
+   **FOUR modules are shared this way (2026-12-15).** Each has ONE source in `server/`,
+   is copied to `mobile/www/js/` by `npm run sync:shared` and checked by
+   `npm run sync:verify`. Edit the copy in `server/`, never the one in `mobile/`:
+
+   | file | what it is |
+   |---|---|
+   | `ani-mate-sync.js` | the sync protocol |
+   | `ani-mate-franchise.js` | grouping, season order, and what kind of show a row is (`showType`, `retype`) |
+   | `ani-mate-budget.js` | the request counter for AllAnime and AniList, and what an AniList request COSTS |
+   | `ani-mate-kept.js` | what AniList said about a show, kept; the week of airings, kept |
+
+   ⛔ **And a page never writes a stored favorite in the background.** To sync, a favorite
+   that differs from what it last saw is an edit, and an edit overrules a removal made on
+   another device. A first version of the phone's cover fill (2026-12-15, never committed)
+   wrote a learned cover onto the stored favorite, and a show removed on one phone came
+   back on both (`tests/dom-phone.test.js`, "a removal stays removed", caught it). See the
+   note above `window.Storage` in `mobile/www/js/ani-mate-storage.js`.
+
 8. **`mobile/android/app/build.gradle`** — **VERIFY, DO NOT EDIT.** It reads the version out of `package.json` and derives a date-based `versionCode` itself, so bumping item 1 is enough. Confirm it still contains `versionName project.ext.animateVersionName`. It used to be hardcoded `versionCode 1` / `versionName "1.0"`, which is why every APK ever built was named `ANI-MATE-1.0-mobile.apk` while `package.json` said something else.
    > ⚠ **`versionCode` MUST ONLY EVER INCREASE.** It is `date +%Y%m%d` because that is the scheme already in users' hands. A semver-derived number (0.5.0 → 500) is LOWER than an installed 20260825 build, and Android refuses a lower `versionCode` as a downgrade — every existing install would silently stop updating. Do not "tidy" this.
 9. **GitHub Release Notes** — After push+tag, WAIT for the GitHub Actions workflow to finish (~4 min), THEN run `gh release edit vX.Y.Z --notes "..."`. NO code links, NO commit hashes, NO auto-generated notes. Plain English list of what changed.

@@ -347,6 +347,14 @@
         /* a card the rail has filtered out. display:none, not opacity -- the grid must
            reflow and close the gap, which visibility/opacity would not do. */
         .result-card.rail-hidden { display: none !important; }
+        /* A franchise card sits inside a wrapper, and the wrapper is the grid item: with
+         * only the card hidden, the empty wrapper kept its cell and left a hole. */
+        .franchise-group.rail-hidden { display: none !important; }
+        /* A heading with no card left under it. */
+        .section-label.rail-hidden { display: none !important; }
+        /* The filter that is on is the one that is lit. */
+        .rail-select.rail-on { border-color: var(--accent-gold); color: var(--accent-gold); }
+        .rail-count.rail-filtering { color: var(--accent-gold); }
 
         /* ── THE BROWSE GRID. 2026-11-07. ──────────────────────────────────────────
          * This was a 320px column of 36x50 thumbnails. The posters themselves were
@@ -385,7 +393,28 @@
         /* section labels and the empty state span the whole grid rather than
          * occupying one cell and leaving a hole next to them */
         .results-container > .section-label,
-        .results-container > .no-results { grid-column: 1 / -1; }
+        .results-container > .no-results,
+        /* The RELEASES date bar was missing here: it sat in ONE 190px cell, its date
+         * wrapped onto three lines ("TODAY — / TUESDAY, / DEC 15"). Found 2026-12-15. */
+        .results-container > .date-nav,
+        .results-container > .rail-note,
+        .results-container > .releases-note { grid-column: 1 / -1; }
+
+        /* What the rail says in the grid when its filters hide every card. */
+        .rail-note {
+            display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap;
+            padding: 26px 16px; text-align: center;
+            color: var(--text-dim); font-size: 12px;
+            border: 1px dashed rgba(255, 221, 0, 0.25); border-radius: 12px;
+            background: rgba(255, 221, 0, 0.03);
+        }
+        .rail-note b { color: var(--accent-gold); font-weight: 700; letter-spacing: 1px; }
+        /* The schedule on screen is a kept copy, or AniList is being waited for. */
+        .releases-note {
+            padding: 8px 12px; font-size: 11px; color: var(--text-dim);
+            border-left: 2px solid var(--accent-gold); background: rgba(255, 221, 0, 0.04);
+        }
+        .releases-wait .date-nav-btn { margin-left: 10px; font-style: normal; }
 
         .results-container::-webkit-scrollbar { width: 4px; }
         .results-container::-webkit-scrollbar-track { background: transparent; }
@@ -504,11 +533,32 @@
          * CSS rather than by emitting a placeholder, so none of the eight renderers has
          * to know about it. */
         .result-card-row:not(:has(.release-cover-wrap))::before {
-            content: '';
-            display: block;
+            /* ⚠ THE BOX USED TO BE EMPTY: `content: ''` on a dark surface. A show AniList
+             * had not been asked about yet (or has no art for) drew as a blank card, and
+             * a list of them read as "the cards are not showing". The box now carries the
+             * show's title, which the rail's pass writes into data-ph (see enrichCards),
+             * and the cover replaces it when it arrives (see runCoverFill). */
+            content: attr(data-ph);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-sizing: border-box;
+            padding: 18px 14px;
             width: 100%;
             aspect-ratio: 2 / 3;
-            background: var(--surface-2);
+            overflow: hidden;
+            text-align: center;
+            overflow-wrap: anywhere;
+            font-family: 'Orbitron', sans-serif;
+            font-size: 12px;
+            line-height: 1.6;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            color: var(--text-dim);
+            background:
+                radial-gradient(120% 70% at 50% 0%, rgba(0, 255, 255, 0.10), transparent 62%),
+                radial-gradient(90% 60% at 50% 100%, rgba(255, 221, 0, 0.06), transparent 60%),
+                var(--surface-2);
         }
         .result-title {
             font-family: 'Jura', sans-serif;
@@ -1306,6 +1356,15 @@
             font-size: 9px;
             letter-spacing: 1px;
         }
+        /* ⚠ THE AIR TIME IS NEVER THE PART THAT IS CUT. The line is one line (the card's
+         * height is fixed), and it was cut from its end: a show whose format is a long
+         * word read "TV_SHORT EP 9 – 06:5..". The time keeps its width whatever
+         * happens; the format label gives way first (the large shrink factor), and
+         * only when it has nothing left to give does the episode. Seen 2026-12-16. */
+        .result-meta.release-meta { display: flex; align-items: center; gap: 6px; }
+        .release-meta .result-type { flex: 0 1000 auto; min-width: 0; margin-right: 0; overflow: hidden; text-overflow: ellipsis; }
+        .release-meta .release-ep { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        .release-meta .release-time { flex: 0 0 auto; }
 
         /* === AUTO-PLAY TOGGLE === */
         .autoplay-toggle {
@@ -2252,55 +2311,146 @@
      */
     const rail = { genres: new Set(), type: '', sort: 'default' };
 
-    /** Every object the app currently knows about, for id -> metadata lookup. */
-    function knownItems() {
-        return [].concat(
-            state.results || [], state.dailyResults || [], state.favorites || [],
-            state.continueResults || [], state.releasesResults || [],
-            state.lookupResults || []
-        ).filter(Boolean);
+    function yearOf(it) {
+        const k = Number((it && it.start_key) || 0);
+        return k > 10000000 ? Math.floor(k / 10000) : 0;
     }
 
-    function yearOf(it) {
-        const k = Number(it.start_key || 0);
-        return k > 10000000 ? Math.floor(k / 10000) : 0;
+    /* ── WHAT THE RAIL KNOWS ABOUT A CARD. Rewritten 2026-12-15. ────────────────────────
+     * ⛔ THE TYPE FILTER HID EVERY CARD ON RELEASES, FAVS AND CONTINUE. His report:
+     * "cards are not showing for RELEASES". The pass below looked a card up by data-id
+     * in the lists laid end to end and read `it.type` off the LAST copy it met:
+     *
+     *   - a RELEASES card has no data-id, so it was never looked up: no type, no genres
+     *   - a favorite and a history row had no `type` at all
+     *   - a search row that is also a favorite was read from the favorite's copy
+     *   - a franchise card ("41 SEASONS") is its first member, often a bare row
+     *
+     * and the filter was `c.dataset.type === rail.type`, which is false for every card
+     * with no type. Measured with his library, TYPE = SERIES: releases 0 of 12, favs
+     * 0 of 15, continue 0 of 13, and "One Piece" hidden from its own search.
+     *
+     * Now: one row per show, carrying what EVERY list knows (railIndex). A releases card
+     * is read from its schedule row. A franchise card speaks for all its members. The
+     * type is the server's, or the shared rule's (FR.showType) when a row has none. And
+     * a card nothing is known about is never hidden by TYPE: a filter must not remove
+     * what it cannot judge.
+     */
+    const RAIL_TYPES = ['series', 'short', 'movie'];
+    const railBlank = (v) => v === undefined || v === null || v === '' || v === 0
+                          || (Array.isArray(v) && v.length === 0);
+
+    function typeOf(it) {
+        if (!it) return '';
+        if (RAIL_TYPES.includes(it.type)) return it.type;
+        if (typeof FR.showType !== 'function') return '';
+        return FR.showType(it.episodes != null ? it.episodes : it.totalEpisodes, it.anilist_format || it.format);
+    }
+
+    /** { byId: show id -> one row with everything any list knows, releases: AniList id -> schedule row } */
+    function railIndex() {
+        const byId = new Map();
+        const put = (id, row) => {
+            if (railBlank(id) || !row) return;
+            const k = String(id), have = byId.get(k);
+            if (!have) { byId.set(k, Object.assign({}, row)); return; }
+            for (const f of Object.keys(row)) if (railBlank(have[f]) && !railBlank(row[f])) have[f] = row[f];
+        };
+        const lists = [state.results, state.dailyResults, state.favorites, state.lookupResults]
+            .concat(Object.values(franchiseCache || {}));
+        for (const list of lists) for (const r of (Array.isArray(list) ? list : [])) if (r) put(r.id, r);
+        /* A history row names its show anime_id / title / total_episodes. */
+        for (const r of (state.continueResults || [])) {
+            if (!r) continue;
+            put(r.anime_id, { id: r.anime_id, name: r.title, title_english: r.title_english, episodes: r.total_episodes,
+                              type: r.type, genres: r.genres, cover: r.cover, cover_color: r.cover_color,
+                              popularity: r.popularity, start_key: r.start_key, anilist_format: r.anilist_format,
+                              anilist_id: r.anilist_id });
+        }
+        const releases = new Map();
+        for (const r of (state.releasesResults || [])) if (r && r.anilist_id) releases.set(String(r.anilist_id), r);
+        return { byId, releases };
+    }
+
+    /** What is known about one card: { types, genres, pop, year, eps, name, item, release }, or null. */
+    function cardFacts(card, idx) {
+        if (card.classList.contains('release-card')) {
+            const r = idx.releases.get(String(card.dataset.releaseAnilistId || ''));
+            if (!r) return null;
+            return { types: [typeOf(r)].filter(Boolean), genres: r.genres || [], pop: Number(r.popularity) || 0,
+                     year: yearOf(r), eps: Number(r.totalEpisodes) || 0, name: String(r.title || '').toLowerCase(),
+                     item: null, release: r };
+        }
+        const it = idx.byId.get(String(card.dataset.id || ''));
+        if (card.classList.contains('franchise-parent')) {
+            /* The card stands for the whole group: it is a SERIES card if the group
+             * holds a series, and a MOVIES one if it holds a film. */
+            const group = card.closest('.franchise-group');
+            const members = group ? [...group.querySelectorAll('.franchise-entries .result-card')]
+                .map((c) => idx.byId.get(String(c.dataset.id || ''))).filter(Boolean) : [];
+            const all = (it ? [it] : []).concat(members.filter((m) => m !== it));
+            if (!all.length) return null;
+            const years = all.map(yearOf).filter(Boolean);
+            return { types: [...new Set(all.map(typeOf).filter(Boolean))],
+                     genres: [...new Set(all.flatMap((m) => (Array.isArray(m.genres) ? m.genres : [])))],
+                     pop: Math.max(0, ...all.map((m) => Number(m.popularity) || 0)),
+                     year: years.length ? Math.min(...years) : 0,
+                     eps: all.reduce((n, m) => n + (Number(m.episodes) || 0), 0),
+                     name: String((it && (it.title_english || it.name)) || '').toLowerCase(), item: it || all[0] };
+        }
+        if (!it) return null;
+        return { types: [typeOf(it)].filter(Boolean), genres: Array.isArray(it.genres) ? it.genres : [],
+                 pop: Number(it.popularity) || 0, year: yearOf(it), eps: Number(it.episodes) || 0,
+                 name: String(it.title_english || it.name || '').toLowerCase(), item: it };
     }
 
     /* Tag each card with what the rail needs, and put the useful part on screen.
      * "the more info on them the better" -- year, format and episode count are the
-     * three a person actually scans a poster wall for. */
+     * three a person actually scans a poster wall for.
+     * ⚠ data-eps IS NOT WRITTEN HERE. The card's own data-eps is the count its click
+     * opens the show with; this pass used to overwrite it with whichever copy of the row
+     * it found last. The rail's count lives in data-rail-eps. */
     function enrichCards() {
-        const byId = new Map();
-        for (const it of knownItems()) if (it && it.id) byId.set(String(it.id), it);
+        const idx = railIndex();
         document.querySelectorAll('#results-container .result-card').forEach(card => {
-            const it = byId.get(String(card.dataset.id || ''));
-            if (!it) return;
-            const genres = (it.genres || []).join('|');
-            card.dataset.genres = genres;
-            card.dataset.type = it.type || '';
-            card.dataset.pop = String(it.popularity || 0);
-            card.dataset.year = String(yearOf(it));
-            card.dataset.eps = String(it.episodes || 0);
-            card.dataset.name = (it.title_english || it.name || '').toLowerCase();
+            const f = cardFacts(card, idx);
+            card.dataset.genres = f ? f.genres.join('|') : '';
+            card.dataset.types = f ? f.types.join('|') : '';
+            card.dataset.type = f && f.types.length === 1 ? f.types[0] : '';
+            card.dataset.pop = String(f ? f.pop : 0);
+            card.dataset.year = String(f ? f.year : 0);
+            card.dataset.railEps = String(f ? f.eps : 0);
+            card.dataset.name = f ? f.name : '';
+            /* A card with no cover shows its title where the cover goes (the ::before
+             * box reads data-ph), never an empty box. */
+            const row = card.querySelector('.result-card-row');
+            if (row && !row.querySelector('.release-cover-wrap')) {
+                const ph = card.dataset.title || card.dataset.releaseTitle
+                         || ((card.querySelector('.result-title') || {}).textContent || '');
+                if (row.dataset.ph !== ph) row.dataset.ph = ph;
+            }
+            if (!f) return;
             /* Already enriched. This looked for .card-facts only, and a card with genres
              * but no year and no format never gets one: it got another genre line on
              * every pass, and each line added set off the observer for the next pass. */
             if (card.querySelector('.card-facts, .card-genres')) return;
             const info = card.querySelector('.result-info');
             if (!info) return;
-            const y = yearOf(it);
-            const fmt = (it.anilist_format || '').replace(/_/g, ' ');
-            const bits = [y || null, fmt || null].filter(Boolean);
-            if (bits.length) {
-                const el = document.createElement('div');
-                el.className = 'card-facts';
-                el.textContent = bits.join('  ·  ');
-                info.appendChild(el);
+            if (f.item) {
+                const y = f.year;
+                const fmt = String(f.item.anilist_format || '').replace(/_/g, ' ');
+                const bits = [y || null, fmt || null].filter(Boolean);
+                if (bits.length) {
+                    const el = document.createElement('div');
+                    el.className = 'card-facts';
+                    el.textContent = bits.join('  ·  ');
+                    info.appendChild(el);
+                }
             }
-            if (genres) {
+            if (f.genres.length) {
                 const g = document.createElement('div');
                 g.className = 'card-genres';
-                g.textContent = (it.genres || []).slice(0, 3).join(' · ');
+                g.textContent = f.genres.slice(0, 3).join(' · ');
                 info.appendChild(g);
             }
         });
@@ -2326,45 +2476,209 @@
         document.getElementById('rail-genre-section').style.display = sorted.length ? '' : 'none';
     }
 
+    /** Every filter off. The note in the grid and the rail's CLEAR both end here. */
+    function clearRailFilters() {
+        rail.type = '';
+        rail.genres.clear();
+        const sel = document.getElementById('rail-type');
+        if (sel) sel.value = '';
+        document.querySelectorAll('.genre-chip.on').forEach(c => c.classList.remove('on'));
+        applyRail();
+    }
+
+    const RAIL_TYPE_NAMES = { series: 'SERIES', movie: 'MOVIES', short: 'SHORTS' };
+
     function applyRail() {
+        const box = document.getElementById('results-container');
+        if (!box) return;
         /* ⚠ TOP-LEVEL CARDS ONLY. A franchise group holds its members in a nested
          * display:none container, and querySelectorAll finds hidden nodes perfectly
          * well -- so FAVS read "11 of 11 shown" above four visible posters, and the
          * genre counts were inflated the same way. Scope to cards that are not inside
          * a collapsed group. */
-        const cards = [...document.querySelectorAll('#results-container .result-card')]
+        const cards = [...box.querySelectorAll('.result-card')]
             .filter(c => !c.closest('.franchise-entries'));
         let shown = 0;
         for (const c of cards) {
             const gs = (c.dataset.genres || '').split('|').filter(Boolean);
+            const ts = (c.dataset.types || '').split('|').filter(Boolean);
             const okGenre = !rail.genres.size || gs.some(g => rail.genres.has(g));
-            const okType = !rail.type || c.dataset.type === rail.type;
+            /* No known type is not "the wrong type": such a card stays. */
+            const okType = !rail.type || !ts.length || ts.includes(rail.type);
             const vis = okGenre && okType;
             c.classList.toggle('rail-hidden', !vis);
+            const group = c.classList.contains('franchise-parent') ? c.closest('.franchise-group') : null;
+            if (group) group.classList.toggle('rail-hidden', !vis);
             if (vis) shown++;
         }
         if (rail.sort === 'default') {
-            cards.forEach(c => { c.style.order = ''; });
+            cards.forEach(c => { c.style.order = ''; const g = c.closest('.franchise-group'); if (g) g.style.order = ''; });
         } else {
             const key = {
                 pop: c => -Number(c.dataset.pop || 0),
                 new: c => -Number(c.dataset.year || 0),
                 old: c => Number(c.dataset.year || 9999),
-                eps: c => -Number(c.dataset.eps || 0),
+                eps: c => -Number(c.dataset.railEps || 0),
             }[rail.sort];
             const ranked = cards.slice().sort(
                 rail.sort === 'az'
                     ? (a, b) => (a.dataset.name || '').localeCompare(b.dataset.name || '')
                     : (a, b) => key(a) - key(b));
-            ranked.forEach((c, i) => { c.style.order = String(i + 1); });
+            /* The grid item is the card, or the wrapper a franchise card sits in. */
+            ranked.forEach((c, i) => { (c.closest('.franchise-group') || c).style.order = String(i + 1); });
         }
+        /* Headings: one with no card left under it goes, and while a sort is on several
+         * headings no longer describe the order they are drawn above. */
+        const labels = [...box.children].filter((el) => el.classList.contains('section-label'));
+        let label = null, any = false;
+        const settle = () => {
+            if (label) label.classList.toggle('rail-hidden', !any || (rail.sort !== 'default' && labels.length > 1));
+        };
+        for (const el of box.children) {
+            if (el.classList.contains('section-label')) { settle(); label = el; any = false; continue; }
+            const card = el.classList.contains('franchise-group') ? el.querySelector('.franchise-parent') : el;
+            if (card && card.classList && card.classList.contains('result-card') && !card.classList.contains('rail-hidden')) any = true;
+        }
+        settle();
+
+        const filtering = !!rail.type || rail.genres.size > 0;
         const n = document.getElementById('rail-count');
-        if (n) n.textContent = cards.length
-            ? `${shown} of ${cards.length} shown`
-            : '';
+        if (n) {
+            n.textContent = cards.length ? `${shown} of ${cards.length} shown` : '';
+            n.classList.toggle('rail-filtering', shown < cards.length);
+        }
+        const typeSel = document.getElementById('rail-type');
+        if (typeSel) typeSel.classList.toggle('rail-on', !!rail.type);
+        const sortSel = document.getElementById('rail-sort');
+        if (sortSel) sortSel.classList.toggle('rail-on', rail.sort !== 'default');
+
+        /* ⛔ A FILTER THAT HIDES EVERYTHING SAYS SO, IN THE GRID. It used to leave the
+         * tab's heading over nothing, with "0 of 12 shown" in small type in the rail. */
+        let note = null;
+        for (const el of box.children) if (el.classList.contains('rail-note')) note = el;
+        if (cards.length && shown === 0 && filtering) {
+            const what = [rail.type ? 'TYPE ' + (RAIL_TYPE_NAMES[rail.type] || rail.type) : '',
+                          rail.genres.size ? 'GENRE ' + [...rail.genres].join(', ') : ''].filter(Boolean).join(' and ');
+            const text = `Nothing here matches the filter: ${what}. ${cards.length} ${cards.length === 1 ? 'card is' : 'cards are'} hidden.`;
+            if (!note) {
+                note = document.createElement('div');
+                note.className = 'rail-note';
+                const span = document.createElement('span');
+                const btn = document.createElement('button');
+                btn.className = 'date-nav-btn';
+                btn.id = 'rail-show-all';
+                btn.textContent = 'SHOW ALL';
+                btn.title = 'Turn the TYPE and GENRE filters off';
+                btn.addEventListener('click', clearRailFilters);
+                note.appendChild(span);
+                note.appendChild(btn);
+                const nav = [...box.children].find((el) => el.classList.contains('date-nav'));
+                if (nav) nav.insertAdjacentElement('afterend', note); else box.insertBefore(note, box.firstChild);
+            }
+            if (note.firstChild.textContent !== text) note.firstChild.textContent = text;
+        } else if (note) {
+            note.remove();
+        }
     }
 
-    function refreshRail() { enrichCards(); rebuildGenreChips(); applyRail(); }
+    /* ── A CARD THAT CAME WITHOUT A COVER GETS ONE LATER. Added 2026-12-15. ─────────────
+     * AniList charges a lookup by name as a whole request (see ani-mate-budget.js), so
+     * the server no longer holds a list back, or empties the minute, to ask about every
+     * row at once: a list is drawn from its first answer and the cards that came without
+     * a cover show their title. This asks the server (POST /meta) what it knows about
+     * those cards by now, puts the covers in where they are, and asks again a little
+     * later while the server says some are still not known. A show AniList has no art
+     * for is asked about five times at most and then left with its title. */
+    const coverFill = { timer: null, busy: false, tries: new Map(), lastKey: '', lastAt: 0 };
+
+    function coverlessCards() {
+        return [...document.querySelectorAll('#results-container .result-card')].filter((c) =>
+            !c.closest('.franchise-entries') && !c.dataset.coverFailed && !c.querySelector('.release-cover-wrap'));
+    }
+
+    function scheduleCoverFill(delay) {
+        clearTimeout(coverFill.timer);
+        coverFill.timer = setTimeout(runCoverFill, delay == null ? 900 : delay);
+    }
+
+    /** Put a cover the server found onto every row of that show the page holds, so the
+     *  next re-draw of any tab has it. */
+    function rememberCover(id, name, d) {
+        const lists = [state.results, state.dailyResults, state.favorites, state.lookupResults];
+        for (const list of lists) {
+            for (const r of (Array.isArray(list) ? list : [])) {
+                if (!r || r.cover) continue;
+                if ((id && String(r.id) === String(id)) || (!id && name && r.name === name)) {
+                    r.cover = d.cover;
+                    if (!r.cover_color && d.cover_color) r.cover_color = d.cover_color;
+                }
+            }
+        }
+        for (const r of (state.continueResults || [])) {
+            if (r && !r.cover && id && String(r.anime_id) === String(id)) r.cover = d.cover;
+        }
+        for (const r of (state.releasesResults || [])) {
+            if (r && !r.cover && d.anilist_id && String(r.anilist_id) === String(d.anilist_id)) r.cover = d.cover;
+        }
+    }
+
+    async function runCoverFill() {
+        if (coverFill.busy) return scheduleCoverFill(1500);
+        const cards = coverlessCards();
+        if (!cards.length) return;
+        const idx = railIndex();
+        const want = [];
+        for (const c of cards) {
+            const f = cardFacts(c, idx);
+            const it = f && (f.item || f.release);
+            const al = it && it.anilist_id ? String(it.anilist_id).replace(/^al:/, '') : '';
+            const name = c.dataset.title || c.dataset.releaseTitle || '';
+            if (!/^\d+$/.test(al) && !name) continue;
+            want.push({ card: c, al: /^\d+$/.test(al) ? al : '', name, key: /^\d+$/.test(al) ? 'i' + al : 'n' + name });
+        }
+        const asking = want.filter((w) => (coverFill.tries.get(w.key) || 0) < 5);
+        if (!asking.length) return;
+        /* The same cards as a moment ago are not asked about again for ten seconds:
+         * putting a cover in re-runs the rail's pass, and that pass ends here. */
+        const key = asking.map((w) => w.key).sort().join('\n');
+        const since = Date.now() - coverFill.lastAt;
+        if (key === coverFill.lastKey && since < 10000) return scheduleCoverFill(10000 - since + 50);
+        coverFill.lastKey = key; coverFill.lastAt = Date.now();
+        for (const w of asking) coverFill.tries.set(w.key, (coverFill.tries.get(w.key) || 0) + 1);
+
+        coverFill.busy = true;
+        let ans = null;
+        try {
+            ans = await apiCall('/meta', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, timeoutMs: 15000,
+                body: JSON.stringify({ ids: [...new Set(asking.filter((w) => w.al).map((w) => Number(w.al)))],
+                                       names: [...new Set(asking.filter((w) => !w.al).map((w) => w.name))] }),
+            });
+        } catch (e) { /* the titles stay where the covers would be */ }
+        coverFill.busy = false;
+        if (!ans) return;
+        for (const w of asking) {
+            const d = (w.al && ans.byId && ans.byId[w.al]) || (!w.al && ans.byName && ans.byName[w.name]) || null;
+            if (!d || !d.cover) continue;
+            rememberCover(w.card.dataset.id || '', w.name, d);
+            if (!w.card.isConnected || w.card.querySelector('.release-cover-wrap')) continue;
+            const row = w.card.querySelector('.result-card-row');
+            const info = row && row.querySelector('.result-info');
+            if (!row || !info) continue;
+            const wrap = document.createElement('div');
+            wrap.className = 'release-cover-wrap';
+            const img = document.createElement('img');
+            img.className = 'release-cover';
+            img.loading = 'lazy';
+            img.alt = '';
+            img.src = d.cover;
+            wrap.appendChild(img);
+            row.insertBefore(wrap, info);
+        }
+        if (Number(ans.pending) > 0 && coverlessCards().length) scheduleCoverFill(12000);
+    }
+
+    function refreshRail() { enrichCards(); rebuildGenreChips(); applyRail(); scheduleCoverFill(); }
 
     /* ONE OBSERVER INSTEAD OF SIX CALLS. Any renderer writing into the container
      * triggers this, including ones that do not exist yet. */
@@ -2396,6 +2710,16 @@
         document.getElementById('rail-sort').addEventListener('change', (e) => {
             rail.sort = e.target.value; applyRail();
         });
+        /* A cover that will not load leaves the card with its title, not with a broken
+         * picture. `error` does not bubble, so it is caught on the way down. */
+        box.addEventListener('error', (e) => {
+            const img = e.target;
+            if (!img || img.tagName !== 'IMG' || !img.classList.contains('release-cover')) return;
+            const card = img.closest('.result-card');
+            const wrap = img.closest('.release-cover-wrap');
+            if (card) card.dataset.coverFailed = '1';
+            if (wrap) wrap.remove();
+        }, true);
     })();
 
     /* BACK TO WHAT YOU WERE LOOKING AT. Opening a show replaced the grid and the only
@@ -2525,7 +2849,12 @@
             const resp = await fetch(`${API}${endpoint}`, { ...init, signal: ctl.signal });
             if (!resp.ok) {
                 const err = await resp.json().catch(() => ({ error: 'Unknown error' }));
-                throw new Error(err.error || `HTTP ${resp.status}`);
+                const e = new Error(err.error || `HTTP ${resp.status}`);
+                /* What the server said besides the sentence: the RELEASES route says how
+                 * long AniList wants to be left alone. */
+                e.status = resp.status;
+                e.retryIn = Number(err.retry_in) || 0;
+                throw e;
             }
             return await resp.json();
         } catch (e) {
@@ -3025,9 +3354,11 @@
         const id = of && String(of.id || '');
         if (!id) return [];
         try {
-            for (const it of knownItems()) {
-                if (it && String(it.id) === id && Array.isArray(it.genres)) return it.genres;
-            }
+            /* One row carrying what every list knows. This read the lists end to end
+             * and took the first copy with a genres field, an empty one included, and it
+             * never saw a show that was only in the watch history. */
+            const it = railIndex().byId.get(id);
+            if (it && Array.isArray(it.genres)) return it.genres;
         } catch (e) { /* the time still counts even when the genres do not */ }
         return [];
     }
@@ -3650,6 +3981,12 @@
         return FR.groupFranchises(items, franchisePool(), parentMode);
     }
 
+    /* "41 SEASONS" under One Piece was one series and forty films and specials. The
+     * count of seasons, and of what is beside them, is the shared module's. */
+    function groupLabel(members, count, stored) {
+        return typeof FR.groupCount === 'function' ? FR.groupCount(members, !!stored).text : count + ' SEASONS';
+    }
+
     function renderFranchiseCard(group) {
         const r = group.parent;
         const isFav = isFavId(r.id);
@@ -3666,7 +4003,7 @@
                     ${coverHtml}
                     <div class="result-info">
                         <div class="result-title">${esc(franchiseName(primaryTitle))}</div>
-                        <div class="result-meta"><span class="result-type series">${count} SEASONS</span></div>
+                        <div class="result-meta"><span class="result-type series">${esc(groupLabel(group.members, count))}</span></div>
                     </div>
                 </div>
             </div>
@@ -3779,7 +4116,9 @@
         // Render ungrouped by type
         const series = ungrouped.filter(r => r.type === 'series');
         const shorts = ungrouped.filter(r => r.type === 'short');
-        const movies = ungrouped.filter(r => r.type === 'movie');
+        /* Everything that is not a series or a short series. This was `=== 'movie'`,
+         * and a row with any other type, or none, was in no section and not drawn. */
+        const movies = ungrouped.filter(r => r.type !== 'series' && r.type !== 'short');
 
         if (series.length > 0) {
             html += '<div class="section-label">SERIES</div>';
@@ -4297,6 +4636,7 @@
 
     function switchTab(tab) {
         state.activeTab = tab;
+        stopReleasesRetry();
         document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
         const searchBox = document.querySelector('.search-box');
         const container = document.getElementById('results-container');
@@ -4319,6 +4659,9 @@
             searchBox.style.display = 'none';
             container.innerHTML = '<div class="no-results">Loading airing schedule...</div>';
             state.releasesDate = new Date();
+            /* The rows held are another visit's, perhaps another day's. */
+            state.releasesResults = [];
+            state.releasesNote = null;
             loadReleases();
         } else if (tab === 'favs') {
             searchBox.style.display = 'none';
@@ -4437,7 +4780,11 @@
                 const enTitle = r.title_english || (state.favorites.find(f => f.id === r.anime_id) || {}).title_english;
                 const hasEn = !!enTitle && !sameText(enTitle, r.title);
                 const displayTitle = (state.preferEnglish && hasEn) ? enTitle : (r.title || r.anime_id);
-                const cover = coverMap[r.anime_id] || null;
+                /* The row's own cover first: the server sends it now (the history row's,
+                 * or what is kept from AniList for the show). This read only the map of
+                 * covers borrowed from the other lists, so a show that was in none of
+                 * them drew an empty card. */
+                const cover = r.cover || coverMap[r.anime_id] || null;
                 const coverHtml = cover ? `<div class="release-cover-wrap"><img class="release-cover" src="${esc(cover)}" loading="lazy" alt=""></div>` : '';
                 return `<div class="result-card glass" data-id="${esc(r.anime_id)}" data-title="${esc(r.title)}" data-eps="${countOf(r.total_episodes)}" data-resume-ep="${esc(resumeEp == null ? '' : resumeEp)}" data-resume-time="${Number(resumeTime) || 0}" title="Click to resume watching">
                     <div class="result-card-row">
@@ -4468,13 +4815,67 @@
     }
 
     // === RELEASES (AIRING SCHEDULE) ===
-    async function loadReleases() {
+    /* ── WHEN ANILIST WILL NOT ANSWER. 2026-12-15 ───────────────────────────────────────
+     * This tab is the one screen only AniList can fill, and AniList answers thirty
+     * questions a minute for the whole address. When it had had them the tab said
+     * "Error: Failed to fetch airing schedule" over no cards and stayed that way until
+     * someone pressed the tab again. Now the server sends the copy it kept of the day
+     * when it has one (marked stale, with the time it was read), and says how long
+     * AniList wants to be left alone; the tab says so in words and asks again by itself.
+     */
+    state.releasesNote = null;          // { asOf } while the cards on screen are a kept copy
+
+    function stopReleasesRetry() {
+        const r = state.releasesRetry;
+        if (!r) return;
+        clearTimeout(r.timer);
+        clearInterval(r.tick);
+        state.releasesRetry = null;
+    }
+
+    /** Ask again in `seconds`, for the day that was asked for, and count down in #rel-wait. */
+    function retryReleasesIn(seconds, asked) {
+        stopReleasesRetry();
+        let left = Math.max(3, Math.min(120, Math.round(Number(seconds)) || 15));
+        const mine = state.releasesRetry = {};
+        /* The text node's own value: replacing the node would set the rail's observer
+         * off once a second. */
+        const show = () => {
+            const el = document.getElementById('rel-wait');
+            if (el && el.firstChild) el.firstChild.nodeValue = String(left);
+        };
+        show();
+        mine.tick = setInterval(() => { left = Math.max(0, left - 1); show(); }, 1000);
+        mine.timer = setTimeout(() => {
+            if (state.releasesRetry !== mine) return;
+            stopReleasesRetry();
+            if (state.activeTab === 'releases' && state.releasesDate === asked) loadReleases({ quiet: true });
+        }, left * 1000);
+    }
+
+    function dateNavHtml() {
+        const d = state.releasesDate;
+        const dateLabel = d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+        const isToday = d.toDateString() === new Date().toDateString();
+        return `<div class="date-nav">
+            <button class="date-nav-btn" id="date-prev" title="Previous day">&laquo; PREV</button>
+            <span class="date-nav-label" title="Airing schedule date">${isToday ? 'TODAY &mdash; ' : ''}${esc(dateLabel.toUpperCase())}</span>
+            <button class="date-nav-btn" id="date-next" title="Next day">NEXT &raquo;</button>
+        </div>`;
+    }
+
+    async function loadReleases(opts) {
         const container = document.getElementById('results-container');
+        const quiet = !!(opts && opts.quiet);
         if (!state.releasesDate) state.releasesDate = new Date();
         const y = state.releasesDate.getFullYear(), mo = String(state.releasesDate.getMonth()+1).padStart(2,'0'), d = String(state.releasesDate.getDate()).padStart(2,'0');
         const dateStr = `${y}-${mo}-${d}`;
         const tzOffset = state.releasesDate.getTimezoneOffset();
-        container.innerHTML = '<div class="loading-indicator">SCANNING AIRING SCHEDULE...</div>';
+        stopReleasesRetry();
+        /* Asking again for a day whose kept copy is on screen leaves the cards alone. */
+        if (!(quiet && state.releasesResults.length)) {
+            container.innerHTML = '<div class="loading-indicator">SCANNING AIRING SCHEDULE...</div>';
+        }
         /* PREV and NEXT each make a new date object, so "is this still the day that was
          * asked for" is one comparison. Two quick presses used to show whichever day
          * answered last under the other day's heading. */
@@ -4483,25 +4884,36 @@
             const data = await apiCall(`/releases?date=${dateStr}&tz=${tzOffset}`);
             if (state.releasesDate !== asked) return;
             state.releasesResults = data.results || [];
-            if (state.activeTab === 'releases') renderReleases();
+            state.releasesNote = data.stale ? { asOf: Number(data.as_of) || 0 } : null;
+            if (state.activeTab === 'releases') {
+                renderReleases();
+                if (data.stale) retryReleasesIn(data.retry_in || 30, asked);
+            }
         } catch (err) {
             if (state.releasesDate !== asked || state.activeTab !== 'releases') return;
-            container.innerHTML = `<div class="no-results">Error: ${esc(err.message)}</div>`;
+            state.releasesResults = [];
+            state.releasesNote = null;
+            const wait = Number(err && err.retryIn) || 0;
+            container.innerHTML = dateNavHtml() + (wait
+                ? `<div class="no-results releases-wait">The schedule comes from AniList, which answers thirty questions a minute and has had them. Asking again in <span id="rel-wait">${wait}</span> s.<button class="date-nav-btn" id="rel-retry" title="Ask AniList again now">TRY NOW</button></div>`
+                : `<div class="no-results releases-wait">The airing schedule could not be read: ${esc(err.message)}<button class="date-nav-btn" id="rel-retry" title="Ask again">TRY AGAIN</button></div>`);
+            bindDateNav();
+            document.getElementById('rel-retry')?.addEventListener('click', () => loadReleases());
+            if (wait) retryReleasesIn(wait, asked);
         }
     }
 
     function renderReleases() {
         const container = document.getElementById('results-container');
         const results = state.releasesResults;
-        const d = state.releasesDate;
-        const dateLabel = d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
-        const isToday = d.toDateString() === new Date().toDateString();
 
-        let html = `<div class="date-nav">
-            <button class="date-nav-btn" id="date-prev" title="Previous day">&laquo; PREV</button>
-            <span class="date-nav-label" title="Airing schedule date">${isToday ? 'TODAY &mdash; ' : ''}${dateLabel.toUpperCase()}</span>
-            <button class="date-nav-btn" id="date-next" title="Next day">NEXT &raquo;</button>
-        </div>`;
+        let html = dateNavHtml();
+        if (state.releasesNote) {
+            const at = state.releasesNote.asOf
+                ? new Date(state.releasesNote.asOf).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+                : 'earlier';
+            html += `<div class="releases-note">AniList is busy right now. This is the schedule as it was read at ${esc(at)}. Asking again in <span id="rel-wait">30</span> s.</div>`;
+        }
 
         if (results.length === 0) {
             html += '<div class="no-results">No releases scheduled for this day</div>';
@@ -4532,7 +4944,8 @@
             const nowSec = Math.floor(Date.now() / 1000);
             html += items.map(r => {
                 const airTime = new Date(r.airingAt * 1000).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-                const fmt = r.format || 'TV';
+                /* AniList's own code for the format, without its underscore. */
+                const fmt = String(r.format || 'TV').replace(/_/g, ' ');
                 const hoursSinceAir = (nowSec - r.airingAt) / 3600;
                 const tagHtml = r.airingAt > nowSec
                     ? '<span class="release-tag pending">UPCOMING</span>'
@@ -4542,22 +4955,22 @@
                 const hasRomaji = !!r.title_romaji && !sameText(r.title_romaji, r.title);
                 const relPrimary = state.preferEnglish ? r.title : (hasRomaji ? r.title_romaji : r.title);
                 const relSecondary = state.preferEnglish ? (hasRomaji ? r.title_romaji : null) : (hasRomaji ? r.title : null);
+                /* The cover box is drawn only around a cover. It was always drawn, so a
+                 * row with no art had an empty box where the others show their title. */
                 return `<div class="result-card glass release-card"
                      data-release-title="${esc(r.title)}"
                      data-release-romaji="${esc(r.title_romaji)}"
                      data-release-anilist-id="${esc(r.anilist_id || '')}"
                      title="Click to search and watch ${esc(r.title)}">
                     <div class="result-card-row">
-                        <div class="release-cover-wrap">
-                            ${r.cover ? `<img class="release-cover" src="${esc(r.cover)}" loading="lazy" alt="">` : ''}
-                        </div>
+                        ${r.cover ? `<div class="release-cover-wrap"><img class="release-cover" src="${esc(r.cover)}" loading="lazy" alt=""></div>` : ''}
                         <div class="result-info">
                             <div class="result-title">${esc(relPrimary)}${tagHtml}</div>
                             ${relSecondary ? `<div class="result-title-en">${esc(relSecondary)}</div>` : ''}
-                            <div class="result-meta">
+                            <div class="result-meta release-meta">
                                 <span class="result-type series">${esc(fmt)}</span>
-                                EP ${esc(r.episode)}${r.totalEpisodes ? '/' + esc(r.totalEpisodes) : ''}
-                                &mdash; <span class="release-time">${esc(airTime)}</span>
+                                <span class="release-ep">EP ${esc(r.episode)}${r.totalEpisodes ? '/' + esc(r.totalEpisodes) : ''}</span>
+                                <span class="release-time">&mdash; ${esc(airTime)}</span>
                             </div>
                         </div>
                     </div>
@@ -4571,14 +4984,15 @@
     }
 
     function bindDateNav() {
-        document.getElementById('date-prev')?.addEventListener('click', () => {
-            state.releasesDate = new Date(state.releasesDate.getTime() - 86400000);
+        const go = (ms) => {
+            state.releasesDate = new Date(state.releasesDate.getTime() + ms);
+            /* The rows held belong to the day being left. */
+            state.releasesResults = [];
+            state.releasesNote = null;
             loadReleases();
-        });
-        document.getElementById('date-next')?.addEventListener('click', () => {
-            state.releasesDate = new Date(state.releasesDate.getTime() + 86400000);
-            loadReleases();
-        });
+        };
+        document.getElementById('date-prev')?.addEventListener('click', () => go(-86400000));
+        document.getElementById('date-next')?.addEventListener('click', () => go(86400000));
     }
 
     function bestTitleMatch(results, targetTitle, targetRomaji) {
@@ -4686,7 +5100,7 @@
                         ${parent.cover ? `<div class="release-cover-wrap"><img class="release-cover" src="${esc(parent.cover)}" loading="lazy" alt=""></div>` : ''}
                         <div class="result-info">
                             <div class="result-title">${esc(franchiseName(primary))}${franchiseDot}</div>
-                            <div class="result-meta"><span class="result-type series">${members.length} SEASONS</span></div>
+                            <div class="result-meta"><span class="result-type series">${esc(groupLabel(members, members.length, true))}</span></div>
                         </div>
                     </div>
                 </div>

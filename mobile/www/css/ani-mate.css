@@ -112,9 +112,13 @@ body {
 
 #tab-bar::-webkit-scrollbar { display: none; }
 
+/* ⚠ EACH TAB IS AS WIDE AS ITS WORD, and the spare room is shared out. It was
+ * `flex: 1; min-width: 64px`: six equal boxes. Measured 2026-12-15 at 360px: CONTINUE is
+ * 67px of text and RELEASES 72px in 64px boxes, so they ran into their neighbors
+ * ("RELEASESFAVS") and the bar scrolled 24px sideways with the sync button off screen. */
 .tab-btn {
-    flex: 1;
-    min-width: 64px;
+    flex: 1 1 auto;
+    min-width: 0;
     border: none;
     background: transparent;
     color: var(--text-dim);
@@ -132,6 +136,18 @@ body {
 .tab-btn.active {
     color: var(--accent);
     border-bottom-color: var(--accent);
+}
+
+/* The sync button in the bar is one glyph: it takes its own width and no share. */
+#sync-open-btn { flex: 0 0 auto; min-width: 40px; }
+
+@media (max-width: 380px) {
+    .tab-btn { letter-spacing: 0.4px; padding: 0 5px; }
+}
+/* A 320px phone: the five words are 239px with no letter spacing. */
+@media (max-width: 340px) {
+    .tab-btn { letter-spacing: 0; padding: 0 3px; }
+    #sync-open-btn { min-width: 34px; }
 }
 
 /* === MAIN CONTENT === */
@@ -287,6 +303,46 @@ body {
     height: 100%;
     object-fit: cover;
 }
+
+/* A row whose art has not arrived (or does not exist) keeps the box, so rows line up. */
+.cover-wrap.cover-none,
+.release-cover-wrap.cover-none {
+    background:
+        radial-gradient(120% 70% at 50% 0%, rgba(0, 255, 255, 0.10), transparent 62%),
+        var(--surface);
+    border: 1px solid var(--border);
+}
+
+/* ⚠ FAVS DREW ITS COVERS IN A BOX WITH NO RULE AT ALL: the class is the desktop's and
+ * this file never styled it, so a cover was as big as its picture file. 100x141 for an
+ * old favorite; 230x326, most of a phone's width, for one starred since the covers
+ * became the large size. Fixed at the size the tab has always shown. */
+.release-cover-wrap {
+    width: 100px;
+    height: 141px;
+    border-radius: 6px;
+    overflow: hidden;
+    flex-shrink: 0;
+    background: var(--surface);
+}
+.release-cover-wrap img,
+.release-cover {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+/* The schedule on screen is a kept copy, or AniList is being waited for. */
+.releases-note {
+    margin: 0 12px 6px;
+    padding: 8px 10px;
+    font-size: 12px;
+    color: var(--text-dim);
+    border-left: 2px solid var(--gold);
+    background: rgba(255, 221, 0, 0.05);
+}
+.releases-wait .date-nav-btn { margin-top: 12px; font-style: normal; }
 
 .result-info {
     flex: 1;

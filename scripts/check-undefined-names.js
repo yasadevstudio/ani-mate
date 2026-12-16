@@ -75,7 +75,7 @@ const phoneFiles = fs.readdirSync(phoneDir)
     .filter(f => f.endsWith('.js'))
     /* The shared engines are byte-identical copies of server/ files (verify-shared
      * checks that) and are checked there, as the modules they are. */
-    .filter(f => f !== 'ani-mate-sync.js' && f !== 'ani-mate-franchise.js' && f !== 'ani-mate-budget.js')
+    .filter(f => f !== 'ani-mate-sync.js' && f !== 'ani-mate-franchise.js' && f !== 'ani-mate-budget.js' && f !== 'ani-mate-kept.js')
     .map(f => path.join(phoneDir, f));
 const serverDir = path.join(ROOT, 'server');
 const nodeFiles = ['main.js', 'preload.js', 'electron-net-bridge.js'].map(f => path.join(ROOT, f))

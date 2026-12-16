@@ -27,8 +27,13 @@
  *                     folder, for the part where the two phones sync. Skipped, and said
  *                     so, when wrangler is not installed. Nothing is deployed.
  * then runs tests/dom-phone.test.js, which answers every outside address the page asks
- * for (the edge Worker, AllAnime, AniList, GitHub) from stand-ins of its own. No request
- * leaves this machine.
+ * for (the edge Worker, AllAnime, AniList, GitHub) from stand-ins of its own, and after it
+ * tests/dom-phone-lists.test.js (the tab bar, RELEASES when AniList will not answer,
+ * covers) on a third port: a phone with its own storage. No request leaves this machine.
+ *
+ *     npm run test:phone                  both
+ *     node scripts/test-phone.js main     the first only
+ *     node scripts/test-phone.js lists    the second only (no ffmpeg stream, no Worker)
  *
  * ⛔ WHAT THIS IS NOT. It is not Android. The WebView, Capacitor's bridge and its HTTP
  * patch, the native installer and what Referer leaves the phone are not here; those need
@@ -149,22 +154,26 @@ function phoneHost() {
         process.exit(2);
     }
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'animate-phone-'));
-    const { children, closers, stop } = env.reaper(tmp, 6 * 60 * 1000);
+    const { children, closers, stop } = env.reaper(tmp, 9 * 60 * 1000);
+    const only = process.argv.slice(2).filter((a) => a === 'main' || a === 'lists');
+    const wantMain = !only.length || only.includes('main');
+    const wantLists = !only.length || only.includes('lists');
     try {
         const media = path.join(tmp, 'media');
         fs.mkdirSync(media, { recursive: true });
-        if (!env.makeStream(media)) {
+        if (wantMain && !env.makeStream(media)) {
             console.log('\n  SKIP: ffmpeg is needed to make the test stream, and was not found.\n');
             return stop(2);
         }
         const www = await phoneHost();
         const www2 = await serve(WWW);
+        const www3 = await serve(WWW);
         const video = await videoHost(media);
-        closers.push(() => www.close(), () => www2.close(), () => video.close());
+        closers.push(() => www.close(), () => www2.close(), () => www3.close(), () => video.close());
 
         /* The Worker, for sync. The same two steps scripts/test-sync.js takes. */
         let EDGE = '';
-        const wrangler = env.which(['wrangler']);
+        const wrangler = wantMain ? env.which(['wrangler']) : null;
         if (wrangler) {
             const WORKER = path.join(ROOT, 'worker');
             const state = path.join(tmp, 'wrangler');
@@ -193,17 +202,29 @@ function phoneHost() {
         console.log('\n  the phone page  ' + PHONE + '   (mobile/www, as is)');
         console.log('  a second phone  ' + PHONE2);
         console.log('  the stream      ' + STREAM);
-        console.log('  the Worker      ' + (EDGE ? EDGE + '   (local database)' : 'not started: wrangler is not installed, the sync part is skipped'));
+        const PHONE3 = 'http://127.0.0.1:' + www3.address().port;
+        console.log('  a third phone   ' + PHONE3 + '   (for the lists suite)');
+        console.log('  the Worker      ' + (EDGE ? EDGE + '   (local database)'
+            : (wantMain ? 'not started: wrangler is not installed, the sync part is skipped' : 'not started: the lists suite does not use it')));
         console.log('  browser         ' + br.binary + '   (new empty profile, phone-sized)');
-        const suite = spawn(process.execPath, [path.join(ROOT, 'tests', 'dom-phone.test.js')], {
-            env: Object.assign({}, process.env, { ANIMATE_CDP: br.cdp, ANIMATE_PHONE: PHONE, ANIMATE_PHONE2: PHONE2,
-                                                  ANIMATE_STREAM: STREAM, ANIMATE_EDGE: EDGE,
-                                                  ANIMATE_VIDEO_HOST: 'http://127.0.0.1:' + video.address().port,
-                                                  ANIMATE_STREAM_REFERER: STREAM_REFERER }),
-            stdio: 'inherit',
+        const run = (file, extra) => new Promise((resolve) => {
+            const suite = spawn(process.execPath, [path.join(ROOT, 'tests', file)], {
+                env: Object.assign({}, process.env, { ANIMATE_CDP: br.cdp }, extra), stdio: 'inherit' });
+            children.push(suite);
+            suite.on('exit', (code) => resolve(code === null ? 1 : code));
         });
-        children.push(suite);
-        suite.on('exit', (code) => stop(code === null ? 1 : code));
+        const codes = [];
+        if (wantMain) {
+            codes.push(await run('dom-phone.test.js', { ANIMATE_PHONE: PHONE, ANIMATE_PHONE2: PHONE2,
+                                                        ANIMATE_STREAM: STREAM, ANIMATE_EDGE: EDGE,
+                                                        ANIMATE_VIDEO_HOST: 'http://127.0.0.1:' + video.address().port,
+                                                        ANIMATE_STREAM_REFERER: STREAM_REFERER }));
+        }
+        if (wantLists) {
+            console.log('\n── the lists ── ' + PHONE3);
+            codes.push(await run('dom-phone-lists.test.js', { ANIMATE_PHONE: PHONE3 }));
+        }
+        stop(codes.some((c) => c === 1) ? 1 : (codes.every((c) => c === 2) ? 2 : 0));
     } catch (e) {
         console.log('\n  COULD NOT START: ' + (e && e.message || e) + '\n');
         stop(1);

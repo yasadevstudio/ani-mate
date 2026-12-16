@@ -2,9 +2,10 @@
 // YASA PRESENTS
 /* test-dom.js: start what the browser suites need, run them, take it all down.
  *
- *     npm run test:dom                 both suites
+ *     npm run test:dom                 every suite
  *     node scripts/test-dom.js player  just the player
  *     node scripts/test-dom.js ui      just the pages
+ *     node scripts/test-dom.js rail    just the filter rail, RELEASES and covers
  *     ANIMATE_BROWSER=/usr/bin/chromium npm run test:dom
  *
  * The suites drive the real page in a real browser:
@@ -14,6 +15,9 @@
  *     tests/dom-ui.test.js       the browse tabs, the season bar, favorites. Opening a
  *                                show asks the REAL sources for its seasons, so this one
  *                                uses the network, the same way the app does.
+ *     tests/dom-rail.test.js     the filter rail on every tab, RELEASES when AniList will
+ *                                not answer, cards with no cover. NO network: the suite
+ *                                answers the page's own requests itself.
  *
  * They need a server and a browser with a debugging port, and the first of them used to
  * leave both to whoever ran it, with three commands in its header. Two were traps:
@@ -129,7 +133,7 @@ function seedPlayer(dataDir) {
 }
 
 (async () => {
-    const want = process.argv.slice(2).filter(a => a === 'player' || a === 'ui');
+    const want = process.argv.slice(2).filter(a => a === 'player' || a === 'ui' || a === 'rail');
     if (!env.findBrowser()) {
         console.log('\n  SKIP: no Chromium-family browser found (looked for brave-browser, google-chrome, chromium).'
             + '\n  Name one with ANIMATE_BROWSER=/path/to/it\n');
@@ -206,6 +210,11 @@ function seedPlayer(dataDir) {
         if (!want.length || want.includes('ui')) {
             /* This one opens real shows, so its server is given the real sources. */
             codes.push(await runSuite('ui', 'dom-ui.test.js', seedUi, env.LIVE_SOURCES, { ANIMATE_CDP: br.cdp }));
+        }
+
+        if (!want.length || want.includes('rail')) {
+            /* Its server talks to no source (the default), and starts on an empty folder. */
+            codes.push(await runSuite('rail', 'dom-rail.test.js', () => {}, null, { ANIMATE_CDP: br.cdp }));
         }
 
         const ran = codes.filter(c => c !== 2);

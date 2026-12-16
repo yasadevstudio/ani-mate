@@ -80,6 +80,24 @@
     /* One escaper. escAttr was a second one that left '>' and the single quote alone;
      * its call sites keep the name. */
     const escAttr = esc;
+
+    /* The box a row's cover sits in. ⚠ IT IS DRAWN WITH OR WITHOUT A COVER. A row with no
+     * art used to have no box at all: its text started where its neighbors' covers were,
+     * and there was nowhere for the art to arrive when AniList answered later. The empty
+     * box carries .cover-none, which the cover fill below looks for. */
+    const coverBox = (cover) => cover
+        ? `<div class="cover-wrap"><img src="${esc(cover)}" loading="lazy" alt=""></div>`
+        : '<div class="cover-wrap cover-none"></div>';
+    /* The same, at the size FAVS draws its covers. A favorite stored without a cover
+     * shows the one that is kept for its show. ⛔ It is NOT written onto the favorite:
+     * see the note above window.Storage in ani-mate-storage.js for what that did to sync. */
+    const favCoverBox = (fav) => {
+        const kept = (fav && !fav.cover && API.keptFor) ? API.keptFor(fav.anilist_id, fav.name) : null;
+        const cover = (fav && fav.cover) || (kept && kept.cover) || '';
+        return cover
+            ? `<div class="release-cover-wrap"><img class="release-cover" src="${esc(cover)}" loading="lazy" alt=""></div>`
+            : '<div class="release-cover-wrap cover-none"></div>';
+    };
     /* One safe class-name token (a result's type is used as a class). */
     const cls = (s) => String(s == null ? '' : s).replace(/[^A-Za-z0-9_-]/g, '');
     /* The TEXT of a piece of HTML. A <template> is inert: nothing in it runs or loads.
@@ -97,6 +115,8 @@
     const isFavId = (id) => (state.favorites || []).some(f => f && String(f.id) === String(id));
     /* A real episode count, or 0 for "not known yet". */
     const countOf = (v) => { const n = parseInt(v, 10); return Number.isFinite(n) && n > 0 ? n : 0; };
+    /* On a search card the count is the catalog's, or AniList's total where the catalog
+     * sent none: every row that came from the edge used to read "? EP". */
     const countLabel = (n) => (countOf(n) ? String(countOf(n)) : '?');
 
     // === NETWORK STATUS ===
@@ -150,6 +170,7 @@
 
     // === TAB SWITCHING ===
     function switchTab(tab) {
+        stopReleasesRetry();
         state.activeTab = tab;
         document.querySelectorAll('.tab-btn').forEach(b =>
             b.classList.toggle('active', b.dataset.tab === tab));
@@ -269,7 +290,7 @@
     function renderFranchiseCard(group) {
         const r = group.parent;
         const isFav = isFavId(r.id);
-        const coverHtml = r.cover ? `<div class="cover-wrap"><img src="${esc(r.cover)}" loading="lazy" alt=""></div>` : '';
+        const coverHtml = coverBox(r.cover);
         const hasEn = !!r.title_english && !sameText(r.title_english, r.name);
         const primaryTitle = (state.preferEnglish && hasEn) ? r.title_english : r.name;
         const count = group.members.length;
@@ -297,7 +318,7 @@
                     <button class="fav-star-inline ${mFav ? 'active' : ''}" data-fav-id="${esc(m.id)}" data-fav-name="${escAttr(m.name)}" data-fav-eps="${countOf(m.episodes)}" data-fav-english="${escAttr(m.title_english || '')}" data-fav-franchise="${esc(m.franchise_id)}" data-fav-cover="${escAttr(m.cover || '')}">${mFav ? '&#9733;' : '&#9734;'}</button>
                     <div class="result-info">
                         <div class="result-title">${esc(mTitle)}</div>
-                        <div class="result-meta"><span class="result-type ${cls(m.type)}">${typeLabel}</span>${countLabel(m.episodes)} EP</div>
+                        <div class="result-meta"><span class="result-type ${cls(m.type)}">${typeLabel}</span>${countLabel(m.episodes || m.anilist_episodes)} EP</div>
                     </div>
                 </div>
             </div>`;
@@ -403,9 +424,7 @@
         return items.map(r => {
             const isFav = isFavId(r.id);
             const typeLabel = r.type === 'series' ? 'SERIES' : r.type === 'short' ? 'SHORT' : 'MOVIE';
-            const coverHtml = r.cover
-                ? `<div class="cover-wrap"><img src="${esc(r.cover)}" loading="lazy" alt=""></div>`
-                : '';
+            const coverHtml = coverBox(r.cover);
             const hasEn = !!r.title_english && !sameText(r.title_english, r.name);
             const primaryTitle = (state.preferEnglish && hasEn) ? r.title_english : r.name;
             const secondaryTitle = (state.preferEnglish && hasEn) ? r.name : (hasEn ? r.title_english : '');
@@ -416,7 +435,7 @@
                     <div class="result-info">
                         <div class="result-title">${esc(primaryTitle)}</div>
                         ${secondaryTitle ? `<div class="result-title-en">${esc(secondaryTitle)}</div>` : ''}
-                        <div class="result-meta"><span class="result-type ${cls(r.type)}">${typeLabel}</span>${countLabel(r.episodes)} EP</div>
+                        <div class="result-meta"><span class="result-type ${cls(r.type)}">${typeLabel}</span>${countLabel(r.episodes || r.anilist_episodes)} EP</div>
                     </div>
                 </div>
             </div>`;
@@ -945,6 +964,9 @@
                 quality: data.resolution || quality,
                 mode,
                 total_episodes: countOf(anime.epCount) || episodes.length || null,
+                /* The show's cover goes on its history row here, in a write that is
+                 * happening anyway, so CONTINUE can draw it with no question to anyone. */
+                cover: anime.cover || ((API.keptFor && API.keptFor(anime.anilist_id, anime.title)) || {}).cover || '',
                 skip_watched: true
             });
             state.history = await Storage.loadHistory();
@@ -1730,14 +1752,20 @@
 
                 // Look up English title from favorites
                 const favMatch = state.favorites.find(f => f.id === r.anime_id);
-                const contEnglish = favMatch?.title_english || '';
+                const contEnglish = favMatch?.title_english || r.title_english || '';
                 const contHasEn = contEnglish && contEnglish.toLowerCase() !== (r.title || '').toLowerCase();
                 const contPrimary = (state.preferEnglish && contHasEn) ? contEnglish : (r.title || r.anime_id);
                 const contSecondary = (state.preferEnglish && contHasEn) ? r.title : (contHasEn ? contEnglish : '');
+                /* The cover: the history row's own, the favorite's, or what is kept from
+                 * AniList for this show. CONTINUE was the one list with no art at all. */
+                const contKept = (!r.cover && !(favMatch && favMatch.cover) && API.keptFor)
+                    ? API.keptFor(r.anilist_id || (favMatch && favMatch.anilist_id), r.title) : null;
+                const contCover = r.cover || (favMatch && favMatch.cover) || (contKept && contKept.cover) || '';
 
                 return `<div class="result-card" data-id="${esc(r.anime_id)}" data-title="${escAttr(r.title)}"
                     data-eps="${countOf(r.total_episodes)}" data-resume-ep="${esc(resumeEp == null ? '' : resumeEp)}" data-resume-time="${Number(resumeTime) || 0}">
                     <div class="result-card-row">
+                        ${coverBox(contCover)}
                         <div class="result-info">
                             <div class="result-title">${esc(contPrimary)}</div>
                             ${contSecondary ? `<div class="result-title-en">${esc(contSecondary)}</div>` : ''}
@@ -1810,9 +1838,7 @@
         resultsContainer.innerHTML = '<div class="section-label">TRENDING TODAY</div>' +
             state.dailyResults.map((r, i) => {
                 const isFav = isFavId(r.id);
-                const coverHtml = r.cover
-                    ? `<div class="cover-wrap"><img src="${esc(r.cover)}" loading="lazy" alt=""></div>`
-                    : '';
+                const coverHtml = coverBox(r.cover);
                 const hasEn = !!r.title_english && !sameText(r.title_english, r.name);
                 const primary = (state.preferEnglish && hasEn) ? r.title_english : r.name;
                 const secondary = (state.preferEnglish && hasEn) ? r.name : (hasEn ? r.title_english : '');
@@ -1833,11 +1859,62 @@
     }
 
     // === RELEASES (AIRING SCHEDULE) ===
-    async function loadReleases() {
+    /* ── WHEN ANILIST WILL NOT ANSWER. 2026-12-15 ───────────────────────────────────────
+     * This tab is the one screen only AniList can fill, and AniList answers thirty
+     * questions a minute for the whole network. When it had had them the tab said
+     * "Error: rate limited, 42s to go" over no rows, and stayed that way. Now a day
+     * AniList will not answer for is drawn from the copy kept of it (the list comes back
+     * with .stale and .asOf), the tab says so in words, and it asks again by itself.
+     */
+    state.releasesNote = null;          // { asOf } while the rows on screen are a kept copy
+
+    function stopReleasesRetry() {
+        const r = state.releasesRetry;
+        if (!r) return;
+        clearTimeout(r.timer);
+        clearInterval(r.tick);
+        state.releasesRetry = null;
+    }
+
+    /** Ask again in `seconds`, for the day that was asked for, and count down in #rel-wait. */
+    function retryReleasesIn(seconds, asked) {
+        stopReleasesRetry();
+        let left = Math.max(3, Math.min(120, Math.round(Number(seconds)) || 15));
+        const mine = state.releasesRetry = {};
+        const show = () => {
+            const el = $('rel-wait');
+            if (el && el.firstChild) el.firstChild.nodeValue = String(left);
+        };
+        show();
+        mine.tick = setInterval(() => { left = Math.max(0, left - 1); show(); }, 1000);
+        mine.timer = setTimeout(() => {
+            if (state.releasesRetry !== mine) return;
+            stopReleasesRetry();
+            if (state.activeTab === 'releases' && state.releasesDate === asked) loadReleases({ quiet: true });
+        }, left * 1000);
+    }
+
+    function dateNavHtml() {
+        const d = state.releasesDate;
+        const dateLabel = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+        const isToday = d.toDateString() === new Date().toDateString();
+        return `<div class="date-nav">
+            <button class="date-nav-btn" id="date-prev">&laquo; PREV</button>
+            <span class="date-nav-label">${isToday ? 'TODAY — ' : ''}${esc(dateLabel.toUpperCase())}</span>
+            <button class="date-nav-btn" id="date-next">NEXT &raquo;</button>
+        </div>`;
+    }
+
+    async function loadReleases(opts) {
+        const quiet = !!(opts && opts.quiet);
         if (!state.releasesDate) state.releasesDate = new Date();
         const y = state.releasesDate.getFullYear(), mo = String(state.releasesDate.getMonth()+1).padStart(2,'0'), dd = String(state.releasesDate.getDate()).padStart(2,'0');
         const dateStr = `${y}-${mo}-${dd}`;
-        resultsContainer.innerHTML = '<div class="loading-indicator">SCANNING SCHEDULE...</div>';
+        stopReleasesRetry();
+        /* Asking again for a day whose kept copy is on screen leaves the rows alone. */
+        if (!(quiet && state.releasesResults.length)) {
+            resultsContainer.innerHTML = '<div class="loading-indicator">SCANNING SCHEDULE...</div>';
+        }
 
         /* PREV and NEXT each make a new date object, so "is this still the day that was
          * asked for" is one comparison. */
@@ -1846,24 +1923,35 @@
             const found = await API.getAiringSchedule(dateStr);
             if (state.releasesDate !== asked) return;
             state.releasesResults = found || [];
-            if (state.activeTab === 'releases') renderReleases();
+            state.releasesNote = (found && found.stale) ? { asOf: Number(found.asOf) || 0 } : null;
+            if (state.activeTab === 'releases') {
+                renderReleases();
+                if (found && found.stale) retryReleasesIn(found.retryIn || 30, asked);
+            }
         } catch (err) {
             if (state.releasesDate !== asked || state.activeTab !== 'releases') return;
-            resultsContainer.innerHTML = `<div class="no-results">Error: ${esc(err.message)}</div>`;
+            state.releasesResults = [];
+            state.releasesNote = null;
+            const wait = Number(err && err.retryIn) || 0;
+            resultsContainer.innerHTML = dateNavHtml() + (wait && err.refused
+                ? `<div class="no-results releases-wait">The schedule comes from AniList, which answers thirty questions a minute and has had them. Asking again in <span id="rel-wait">${wait}</span> s.<br><button class="date-nav-btn" id="rel-retry">TRY NOW</button></div>`
+                : `<div class="no-results releases-wait">The airing schedule could not be read: ${esc(err.message)}. Asking again in <span id="rel-wait">${wait || 15}</span> s.<br><button class="date-nav-btn" id="rel-retry">TRY AGAIN</button></div>`);
+            bindDateNav();
+            $('rel-retry')?.addEventListener('click', () => loadReleases());
+            retryReleasesIn(wait || 15, asked);
         }
     }
 
     function renderReleases() {
         const results = state.releasesResults;
-        const d = state.releasesDate;
-        const dateLabel = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-        const isToday = d.toDateString() === new Date().toDateString();
 
-        let html = `<div class="date-nav">
-            <button class="date-nav-btn" id="date-prev">&laquo; PREV</button>
-            <span class="date-nav-label">${isToday ? 'TODAY — ' : ''}${dateLabel.toUpperCase()}</span>
-            <button class="date-nav-btn" id="date-next">NEXT &raquo;</button>
-        </div>`;
+        let html = dateNavHtml();
+        if (state.releasesNote) {
+            const at = state.releasesNote.asOf
+                ? new Date(state.releasesNote.asOf).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+                : 'earlier';
+            html += `<div class="releases-note">AniList is busy right now. This is the schedule as it was read at ${esc(at)}. Asking again in <span id="rel-wait">30</span> s.</div>`;
+        }
 
         if (results.length === 0) {
             html += '<div class="no-results">No releases this day</div>';
@@ -1889,9 +1977,7 @@
             const nowSec = Math.floor(Date.now() / 1000);
             html += items.map(r => {
                 const airTime = new Date(r.airingAt * 1000).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-                const coverHtml = r.cover
-                    ? `<div class="cover-wrap"><img src="${esc(r.cover)}" loading="lazy" alt=""></div>`
-                    : '';
+                const coverHtml = coverBox(r.cover);
                 const isFav = state.favorites.some(f => f.name === r.title || f.name === r.title_romaji);
                 const hoursSinceAir = (nowSec - r.airingAt) / 3600;
                 const tagHtml = r.airingAt > nowSec
@@ -1910,7 +1996,7 @@
                             <div class="result-title">${esc(relPrimary)} ${tagHtml}</div>
                             ${relSecondary ? `<div class="result-title-en">${esc(relSecondary)}</div>` : ''}
                             <div class="result-meta">
-                                <span class="result-type series">${esc(r.format || 'TV')}</span>
+                                <span class="result-type series">${esc(String(r.format || 'TV').replace(/_/g, ' '))}</span>
                                 EP ${esc(r.episode)}${r.totalEpisodes ? '/' + esc(r.totalEpisodes) : ''}
                                 — <span class="release-time">${esc(airTime)}</span>
                             </div>
@@ -1926,15 +2012,103 @@
     }
 
     function bindDateNav() {
-        $('date-prev')?.addEventListener('click', () => {
-            state.releasesDate = new Date(state.releasesDate.getTime() - 86400000);
+        const go = (ms) => {
+            state.releasesDate = new Date(state.releasesDate.getTime() + ms);
+            /* The rows held belong to the day being left. */
+            state.releasesResults = [];
+            state.releasesNote = null;
             loadReleases();
-        });
-        $('date-next')?.addEventListener('click', () => {
-            state.releasesDate = new Date(state.releasesDate.getTime() + 86400000);
-            loadReleases();
-        });
+        };
+        $('date-prev')?.addEventListener('click', () => go(-86400000));
+        $('date-next')?.addEventListener('click', () => go(86400000));
     }
+
+    /* ── A ROW THAT CAME WITHOUT ART GETS IT LATER. Added 2026-12-15. ───────────────────
+     * AniList charges a lookup by name as a whole request (see ani-mate-budget.js), so a
+     * list is no longer held back, and the minute no longer spent, asking about every
+     * row at once. A list is drawn from its first answer; rows with no art keep an empty
+     * box (.cover-none). This asks what is known about those rows by now (a few names,
+     * only while AniList has room to spare), puts the art in where it has arrived, and
+     * asks again a little later while some are still unknown. A show AniList has no art
+     * for is asked about five times at most.
+     * One observer on the list, so no renderer has to remember to call it. */
+    const coverFill = { timer: null, busy: false, tries: new Map(), lastKey: '', lastAt: 0 };
+
+    function artlessRows() {
+        return [...resultsContainer.querySelectorAll('.cover-none')].map((box) => {
+            const card = box.closest('.result-card');
+            if (!card || card.dataset.coverFailed) return null;
+            const name = card.dataset.title || card.dataset.releaseTitle || '';
+            return name ? { box, card, name } : null;
+        }).filter(Boolean);
+    }
+
+    function scheduleCoverFill(delay) {
+        clearTimeout(coverFill.timer);
+        coverFill.timer = setTimeout(runCoverFill, delay == null ? 900 : delay);
+    }
+
+    async function runCoverFill() {
+        if (coverFill.busy) return scheduleCoverFill(1500);
+        if (!API.getAniListCovers) return;
+        const rows = artlessRows().filter((w) => (coverFill.tries.get(w.name) || 0) < 5);
+        if (!rows.length) return;
+        /* The same rows as a moment ago are not asked about again for ten seconds. */
+        const key = [...new Set(rows.map((w) => w.name))].sort().join('\n');
+        const since = Date.now() - coverFill.lastAt;
+        if (key === coverFill.lastKey && since < 10000) return scheduleCoverFill(10000 - since + 50);
+        coverFill.lastKey = key; coverFill.lastAt = Date.now();
+        const names = [...new Set(rows.map((w) => w.name))];
+        for (const n of names) coverFill.tries.set(n, (coverFill.tries.get(n) || 0) + 1);
+
+        coverFill.busy = true;
+        let info = null;
+        try { info = await API.getAniListCovers(names, 6); } catch (e) { /* the boxes stay empty */ }
+        coverFill.busy = false;
+        if (!info) return;
+        let waiting = 0;
+        for (const w of rows) {
+            const d = info[w.name];
+            if (!d || !d.answered) { waiting++; continue; }
+            if (!d.cover) continue;
+            /* The lists of results the page holds learn the cover, so a re-draw keeps it.
+             * ⛔ NOT THE STORED ONES (state.favorites, state.history), and nothing is
+             * written: see the note above window.Storage in ani-mate-storage.js. FAVS
+             * and CONTINUE read the kept cover when they draw. */
+            const id = w.card.dataset.id || '';
+            for (const list of [state.results, state.dailyResults, state.lookupResults]) {
+                for (const r of (Array.isArray(list) ? list : [])) {
+                    if (!r || r.cover) continue;
+                    if (!((id && String(r.id) === id) || r.name === w.name)) continue;
+                    /* The cover, and the rest of what the answer says where the row has
+                     * nothing: the next draw shows its English name and its kind. */
+                    if (API.applyInfo) API.applyInfo(r, d);
+                    else r.cover = d.cover;
+                }
+            }
+            if (!w.box.isConnected || !w.box.classList.contains('cover-none')) continue;
+            const img = document.createElement('img');
+            if (w.box.classList.contains('release-cover-wrap')) img.className = 'release-cover';
+            img.loading = 'lazy';
+            img.alt = '';
+            img.src = d.cover;
+            w.box.classList.remove('cover-none');
+            w.box.appendChild(img);
+        }
+        if (waiting && artlessRows().length) scheduleCoverFill(12000);
+    }
+
+    new MutationObserver(() => scheduleCoverFill()).observe(resultsContainer, { childList: true });
+    /* Art that will not load leaves the empty box, not a broken picture. */
+    resultsContainer.addEventListener('error', (e) => {
+        const img = e.target;
+        const box = img && img.tagName === 'IMG' ? img.closest('.cover-wrap, .release-cover-wrap') : null;
+        if (!box) return;
+        const card = box.closest('.result-card');
+        if (card) card.dataset.coverFailed = '1';
+        img.remove();
+        box.classList.add('cover-none');
+    }, true);
 
     function bestTitleMatch(results, targetTitle, targetRomaji) {
         if (!results || results.length === 0) return null;
@@ -2070,7 +2244,7 @@
                 <div class="result-card franchise-parent" data-id="${esc(parent.id)}" data-title="${escAttr(parent.name)}" data-eps="${countOf(parent.episodes)}">
                     <div class="result-card-row">
                         <button class="fav-star-inline active" data-fav-id="${esc(parent.id)}" data-fav-name="${escAttr(parent.name)}" data-fav-eps="${countOf(parent.episodes)}" data-fav-english="${escAttr(parent.title_english || '')}" data-fav-franchise="${esc(fid)}" data-fav-cover="${escAttr(parent.cover || '')}">&#9733;</button>
-                        ${parent.cover ? `<div class="release-cover-wrap"><img class="release-cover" src="${escAttr(parent.cover)}" loading="lazy" alt=""></div>` : ''}
+                        ${favCoverBox(parent)}
                         <div class="result-info">
                             <div class="result-title">${esc(primary)}${franchiseDot}</div>
                             <div class="result-meta"><span class="result-type series">FRANCHISE</span>${members.length} entries <span class="franchise-toggle">&#9660;</span></div>
@@ -2084,7 +2258,7 @@
                 html += `<div class="result-card franchise-entry" data-id="${esc(m.id)}" data-title="${escAttr(m.name)}" data-eps="${countOf(m.episodes)}">
                     <div class="result-card-row">
                         <button class="fav-star-inline active" data-fav-id="${esc(m.id)}" data-fav-name="${escAttr(m.name)}" data-fav-eps="${countOf(m.episodes)}" data-fav-english="${escAttr(m.title_english || '')}" data-fav-franchise="${esc(fid)}" data-fav-cover="${escAttr(m.cover || '')}">&#9733;</button>
-                        ${m.cover ? `<div class="release-cover-wrap"><img class="release-cover" src="${escAttr(m.cover)}" loading="lazy" alt=""></div>` : ''}
+                        ${favCoverBox(m)}
                         <div class="result-info">
                             <div class="result-title">${esc(mTitle)}</div>
                             <div class="result-meta">${countLabel(m.episodes)} EP</div>
@@ -2103,7 +2277,7 @@
             return `<div class="result-card" data-id="${esc(r.id)}" data-title="${escAttr(r.name)}" data-eps="${countOf(r.episodes)}">
                 <div class="result-card-row">
                     <button class="fav-star-inline active" data-fav-id="${esc(r.id)}" data-fav-name="${escAttr(r.name)}" data-fav-eps="${countOf(r.episodes)}" data-fav-english="${escAttr(r.title_english || '')}" data-fav-franchise="${esc(r.franchise_id)}" data-fav-cover="${escAttr(r.cover || '')}">&#9733;</button>
-                    ${r.cover ? `<div class="release-cover-wrap"><img class="release-cover" src="${escAttr(r.cover)}" loading="lazy" alt=""></div>` : ''}
+                    ${favCoverBox(r)}
                     <div class="result-info">
                         <div class="result-title">${esc(primary)}${newDot}</div>
                         ${secondary ? `<div class="result-title-en">${esc(secondary)}</div>` : ''}
@@ -2599,54 +2773,15 @@
     }
 
     // === FAVORITES BADGE (new episode in last 7 days detection) ===
-    /* ── THE WEEK'S AIRING LIST, FETCHED ONCE AND KEPT FOR HALF AN HOUR ────────────────
-     * The check below runs after every star, after every finished episode and at launch,
-     * and each run used to fetch this list again: up to 20 requests. AniList allows this
-     * address 30 a minute (measured 2026-11-12), so starring two shows in a row was
-     * enough to have covers, descriptions and the schedule refused for the next minute.
-     * The list changes a few times an hour; what changes on a star is the FAVORITES,
-     * and matching those against a list already held costs nothing.
-     * A fetch that fails is not repeated for five minutes. */
-    const airing = { at: 0, list: null, loading: null, failedAt: 0 };
-    async function recentlyAired() {
-        const now = Date.now();
-        if (airing.list && now - airing.at < 30 * 60 * 1000) return airing.list;
-        if (airing.loading) return airing.loading;
-        if (now - airing.failedAt < 5 * 60 * 1000) return airing.list || [];
-        airing.loading = (async () => {
-            const nowSec = Math.floor(Date.now() / 1000);
-            const weekAgo = nowSec - (7 * 86400);
-            const all = [];
-            let page = 1, hasNext = true;
-            const gql = `query ($page: Int, $gt: Int, $lt: Int) {
-                Page(page: $page, perPage: 50) {
-                    pageInfo { hasNextPage }
-                    airingSchedules(airingAt_greater: $gt, airingAt_lesser: $lt, sort: [TIME]) {
-                        episode airingAt media { id title { romaji english } }
-                    }
-                }
-            }`;
-            while (hasNext && page <= 20) {
-                /* Through the counted door, as a spare question. A refusal, or no room
-                 * to spare, is a failure and not an empty page: half a list kept as the
-                 * whole list would hide new episodes for half an hour. */
-                const json = await API.anilistPost(gql, { page, gt: weekAgo, lt: nowSec }, 8000, 'spare');
-                if (json === null) throw new Error('AniList has no room to spare');
-                const pg = json?.data?.Page;
-                if (pg?.airingSchedules) all.push(...pg.airingSchedules);
-                hasNext = pg?.pageInfo?.hasNextPage || false;
-                page++;
-            }
-            return all;
-        })().then((list) => {
-            airing.list = list; airing.at = Date.now(); airing.loading = null;
-            return list;
-        }, (err) => {
-            airing.loading = null; airing.failedAt = Date.now();
-            throw err;
-        });
-        return airing.loading;
-    }
+    /* ── THE WEEK'S AIRING LIST IS KEPT ───────────────────────────────────────────────
+     * The check below runs after every star, after every finished episode and at launch.
+     * It used to fetch the week again each run (up to 20 requests), then once per half
+     * hour, in memory, so every start of the app still paid about ten of the thirty
+     * questions a minute AniList allows this address. The week now lives in the phone's
+     * storage and only what aired since the last answer is asked for (API.weekAirings,
+     * createWeek in ani-mate-kept.js). What changes on a star is the FAVORITES, and
+     * matching those against a list already held costs nothing. */
+    const recentlyAired = () => API.weekAirings();
 
     async function checkFavoritesUpdates() {
         if (state.favorites.length === 0) {

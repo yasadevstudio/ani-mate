@@ -26,7 +26,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const SHARED = ['ani-mate-sync.js', 'ani-mate-franchise.js', 'ani-mate-budget.js'];
+const SHARED = ['ani-mate-sync.js', 'ani-mate-franchise.js', 'ani-mate-budget.js', 'ani-mate-kept.js'];
 const WWW = path.join(ROOT, 'mobile', 'www');
 const PUB = path.join(ROOT, 'mobile', 'android', 'app', 'src', 'main', 'assets', 'public');
 

@@ -32,9 +32,6 @@ const TITLE_MAP = {
 };
 
 // Caches (memory-only, cleared on app restart)
-const coverCache = {};
-const COVER_CACHE_TTL = 60 * 60 * 1000;
-const COVER_CACHE_FAIL_TTL = 5 * 60 * 1000;
 
 const airingCache = {};
 const AIRING_CACHE_TTL = 5 * 60 * 1000;
@@ -166,11 +163,24 @@ function allanimeAsk(kind, url, need) {
  *                  not asked: write nothing down for it, and ask on a later call.
  *
  * Resolves the parsed body. Throws when AniList refused or did not answer; a caller that
- * catches must not remember the throw as an empty answer. */
+ * catches must not remember the throw as an empty answer.
+ *
+ * `cost`: what AniList charges for this request: the number of aliased root fields in
+ * the query (measured 2026-12-15: one request with 12 `qN: Page(search:)` fields was
+ * charged 12). A plain query, a page of a list and an `id_in` of any size are 1. */
+/* series, short or movie: the ONE rule, shared with the desktop (ani-mate-franchise.js).
+ * It was written out five times in this file, by episode count alone, so a TV show with
+ * one episode out was a "MOVIE". retypeRow() is for a row whose AniList details have
+ * just been put on it. */
+const showTypeOf = (count, format) => ((window.AniMateFranchise && window.AniMateFranchise.showType)
+    ? window.AniMateFranchise.showType(count, format) : '');
+const retypeRow = (row) => ((window.AniMateFranchise && window.AniMateFranchise.retype)
+    ? window.AniMateFranchise.retype(row) : row);
+
 const AL_BUDGET = window.AniMateBudget
     ? window.AniMateBudget.create(window.AniMateBudget.ANILIST, { patienceMs: 5000 }) : null;
 
-async function anilistPost(query, variables, timeoutMs = 8000, need = 'user') {
+async function anilistPost(query, variables, timeoutMs = 8000, need = 'user', cost = 1) {
     const send = async () => {
         const resp = await fetch('https://graphql.anilist.co', {
             method: 'POST',
@@ -193,12 +203,74 @@ async function anilistPost(query, variables, timeoutMs = 8000, need = 'user') {
         if (!resp.ok) throw new Error('AniList answered HTTP ' + resp.status);
         return resp.json();
     };
-    if (AL_BUDGET) return AL_BUDGET.ask('anilist', send, { need });
+    if (AL_BUDGET) return AL_BUDGET.ask('anilist', send, { need, cost });
     const json = await send();
     if (json && json.errors && !json.data) throw new Error('AniList refused');
     return json;
 }
+
+/* ── WHAT ANILIST HAS SAID ABOUT A SHOW, KEPT ON THE PHONE ──────────────────────────
+ * ⛔ ADDED 2026-12-15. The phone asked AniList about every row of a search BY NAME, 25
+ * names to a request, and AniList charges that request 25 of the 30 a minute the whole
+ * network gets (see "WHAT A QUESTION COSTS" in ani-mate-budget.js). One search spent the
+ * minute; RELEASES then said "Error: rate limited, 42s to go". What AniList said was
+ * also forgotten after an hour, and at every start.
+ *
+ * The store and the two ways of asking are in ani-mate-kept.js, the file the desktop
+ * server uses. Here: where the phone keeps it. It is a cache: clearing it costs
+ * lookups, never data. A phone keeps fewer rows, with shorter descriptions. */
+const KEPT = window.AniMateKept ? window.AniMateKept.create({
+    load: () => { try { return JSON.parse(localStorage.getItem('animate_meta_v1') || 'null'); } catch (e) { return null; } },
+    save: (o) => { localStorage.setItem('animate_meta_v1', JSON.stringify(o)); },
+    post: (query, variables, need, cost) => anilistPost(query, variables, 8000, need, cost),
+    room: (need) => (AL_BUDGET ? AL_BUDGET.room('anilist', need) : 3),
+    keepIds: 1200, keepNames: 3000, descriptionMax: 500,
+}) : null;
+/* What was learned in the last seconds is written when the page goes away. The store
+ * gathers its writes for three seconds, and a phone app is put away without notice:
+ * what it had just been told about a cover was asked for again at the next start. */
+if (KEPT) {
+    const keepNow = () => { try { KEPT.flush(); } catch (e) { /* asked again another day */ } };
+    document.addEventListener('visibilitychange', () => { if (document.hidden) keepNow(); });
+    window.addEventListener('pagehide', keepNow);
+}
+
+/** What is kept for a show right now, with no request: by AniList id, then by name.
+ *  Returns the answer shape (cover, cover_color, genres, ...) or null. */
+function keptFor(anilistId, name) {
+    if (!KEPT) return null;
+    const row = anilistId ? KEPT.byId(anilistId) : null;
+    if (row && !row.gone) return KEPT.answer(row);
+    const hit = name ? KEPT.byName(name) : null;
+    return hit && hit.row ? KEPT.answer(hit.row) : null;
+}
 window.anilistPost = anilistPost;
+
+/* The last seven days of airings, for the new-episode dots on FAVS, kept on the phone.
+ * A check asks AniList only for what aired since the last one (createWeek in
+ * ani-mate-kept.js): one spare question for most of a day, where every start of the app
+ * used to page through the whole week, about ten of the thirty a minute. */
+const WEEK_GQL = `query ($page: Int, $gt: Int, $lt: Int) {
+    Page(page: $page, perPage: 50) {
+        pageInfo { hasNextPage }
+        airingSchedules(airingAt_greater: $gt, airingAt_lesser: $lt, sort: [TIME]) {
+            episode airingAt media { id title { romaji english } }
+        }
+    }
+}`;
+const WEEK = (window.AniMateKept && window.AniMateKept.createWeek) ? window.AniMateKept.createWeek({
+    load: () => { try { return JSON.parse(localStorage.getItem('animate_week_v1') || 'null'); } catch (e) { return null; } },
+    save: (o) => { localStorage.setItem('animate_week_v1', JSON.stringify(o)); },
+    ask: async (gt, lt, page) => {
+        const json = await anilistPost(WEEK_GQL, { page, gt, lt }, 8000, 'spare');
+        if (json === null) return null;                 // no room to spare: not asked
+        const pg = json && json.data && json.data.Page;
+        if (!pg) throw new Error('AniList answered without data');
+        return { rows: pg.airingSchedules || [], more: !!(pg.pageInfo && pg.pageInfo.hasNextPage) };
+    },
+}) : null;
+/** Every episode that aired in the last seven days, as far as it is known. Never throws. */
+const weekAirings = () => (WEEK ? WEEK.rows() : Promise.resolve([]));
 
 // AllAnime GET request returning raw text
 async function allanimeGetText(url) {
@@ -308,13 +380,25 @@ function keywordScore(q, r, norm) {
     const qt = searchTok(q);
     const titles = [r.name, r.title_english, ...(r.synonyms || [])]
         .filter(Boolean).map(norm).filter(Boolean);
+    /* ⚠ A TITLE IS ALSO TRIED WITHOUT ITS LEADING ARTICLE, and so is the query. "The
+     * Apothecary Diaries" IS what "apothecary diaries" names. Scored as only CONTAINING
+     * it (62) it tied with "The Apothecary Diaries Season 2", the longer synopsis broke
+     * the tie, and the card for the show opened its second season. Found 2026-12-16 by
+     * the live case v051-apothecary-card, on the released 0.7.4. The better of the two
+     * readings counts, so this never lowers a score. A query that is an article and
+     * one or two letters is left as typed: "the a" must not match every title with an
+     * "a" in it. */
+    const bare = (s) => s.replace(/^(?:the|an|a) (?=\S)/, '');
+    const direct = (t, k) => (t === k ? 100
+        : t.startsWith(k) ? 80 - Math.min(16, (t.length - k.length) / 3)
+        : t.includes(k) ? 62 : -1);
+    const qb = bare(qn).length >= 3 ? bare(qn) : qn;
     let best = 0;
     for (const t of titles) {
-        let sc;
-        if (t === qn) sc = 100;
-        else if (t.startsWith(qn)) sc = 80 - Math.min(16, (t.length - qn.length) / 3);
-        else if (t.includes(qn)) sc = 62;
-        else {
+        let sc = direct(t, qn);
+        const tb = bare(t);
+        if (qb && (tb !== t || qb !== qn)) sc = Math.max(sc, direct(tb, qb));
+        if (sc < 0) {
             const tt = new Set(searchTok(t));
             const hit = qt.filter(w => tt.has(w)).length;
             if (qt.length && hit === qt.length) sc = 55;
@@ -431,7 +515,7 @@ async function allAnimeSearchRaw(query, mode = 'sub', allowAdult = false, need =
         for (const show of edges) {
             const epCount = show.availableEpisodes?.[mode] || 0;
             if (epCount > 0) {
-                const type = epCount === 1 ? 'movie' : epCount <= 12 ? 'short' : 'series';
+                const type = showTypeOf(epCount) || 'short';
                 out.push({ id: show._id, name: show.name, episodes: epCount, type });
             }
         }
@@ -446,7 +530,9 @@ async function searchAnime(query, mode = 'sub', allowAdult = false) {
     results.sort((a, b) => b.episodes - a.episodes);
 
     // Dual-source search: AllAnime (primary/streams) + AniList (fuzzy/romaji)
-    const aniListResults = await searchAniList(query, 15).catch(() => []);
+    /* Fifty, not fifteen: the request is charged the same (one), and every row it names
+     * is a row that needs no lookup of its own. */
+    const aniListResults = await searchAniList(query, 50).catch(() => []);
 
     const existingNames = new Set(results.map(r => r.name.toLowerCase()));
 
@@ -597,7 +683,7 @@ async function searchAnime(query, mode = 'sub', allowAdult = false) {
             for (const show of subShows) {
                 const epCount = show.availableEpisodes?.[mode] || 0;
                 if (epCount > 0 && !existingNames.has(show.name.toLowerCase())) {
-                    const type = epCount === 1 ? 'movie' : epCount <= 12 ? 'short' : 'series';
+                    const type = showTypeOf(epCount) || 'short';
                     return {
                         id: show._id, name: show.name, episodes: epCount, type,
                         cover: aniResult.cover, description: aniResult.description,
@@ -616,21 +702,6 @@ async function searchAnime(query, mode = 'sub', allowAdult = false) {
             existingNames.add(r.name.toLowerCase());
         }
     }
-
-    // Attach cover images for results still missing covers
-    try {
-        const uncovered = results.filter(r => !r.cover).slice(0, 15).map(r => r.name);
-        if (uncovered.length > 0) {
-            const anilistData = await getAniListCovers(uncovered);
-            for (const r of results) {
-                if (!r.cover) {
-                    const info = anilistData[r.name];
-                    r.cover = info?.cover || null;
-                    r.description = r.description || info?.description || null;
-                }
-            }
-        }
-    } catch { /* non-critical */ }
 
     // Franchise grouping via AniList relations (union-find)
     const ufParent = {};
@@ -748,6 +819,38 @@ async function searchAnime(query, mode = 'sub', allowAdult = false) {
         if (fid) r.franchise_id = fid;
     }
 
+    /* ── COVERS AND DETAILS: BY ID FIRST, BY NAME LAST. 2026-12-15 ────────────────────
+     * The step that was here asked about 15 rows by name in one request, charged 15.
+     * The rows have their AniList ids by now, so: what is kept for the id (the search
+     * answer and its related shows were just written down, covers included); then one
+     * request by id for rows that still lack something (charged 1); then by name, at
+     * most eight, only for rows AniList's search did not name at all. */
+    try {
+        if (KEPT) {
+            for (const r of results) { if (r.anilist_id) KEPT.apply(r, KEPT.byId(r.anilist_id)); }
+            const lacks = (r) => !r.cover || !r.description || !Array.isArray(r.genres) || !r.genres.length;
+            const ids = results.filter((r) => r.anilist_id && lacks(r) && KEPT.lacks(r.anilist_id)).map((r) => r.anilist_id);
+            if (ids.length) {
+                await KEPT.askIds(ids, 'spare');
+                for (const r of results) { if (r.anilist_id) KEPT.apply(r, KEPT.byId(r.anilist_id)); }
+            }
+        }
+        const needy = results.filter(r => !r.cover).map(r => r.name);
+        if (needy.length > 0) {
+            const anilistData = await getAniListCovers(needy, 8);
+            for (const r of results) {
+                if (!r.cover) {
+                    const info = anilistData[r.name];
+                    r.cover = info?.cover || null;
+                    r.description = r.description || info?.description || null;
+                }
+            }
+        }
+    } catch { /* non-critical */ }
+    /* The type once more, now that the format and AniList's own episode total are on
+     * the rows: a TV show with one episode out is not a film. */
+    for (const r of results) retypeRow(r);
+
     // When NSFW is off, filter out results with Hentai genre
     const filtered = (!allowAdult)
         ? results.filter(r => !(r.genres && r.genres.includes('Hentai')))
@@ -807,7 +910,7 @@ async function searchAnime(query, mode = 'sub', allowAdult = false) {
                         id: a.id,
                         name: a.name,
                         episodes: eps,
-                        type: eps === 1 ? 'movie' : eps > 0 && eps <= 12 ? 'short' : 'series',
+                        type: showTypeOf(eps) || 'series',
                         source: a.provider || 'fallback'
                     };
                 });
@@ -875,13 +978,22 @@ async function searchAniList(query, limit = 15) {
                     startDate { year month day } seasonYear
                     synonyms
                     tags { name rank isGeneralSpoiler }
-                    relations { edges { node { id title { romaji english } format episodes
+                    relations { edges { node { id title { romaji english } format episodes coverImage { large color }
                                                startDate { year month day } seasonYear } relationType } }
                 }
             }
         }`;
-        const json = await anilistPost(gql, { search: query, perPage: limit }, 5000);
-        return (json?.data?.Page?.media || []).map(m => ({
+        const json = await anilistPost(gql, { search: query, perPage: limit }, 6000);
+        const media = json?.data?.Page?.media || [];
+        /* Everything this one answer says is kept: the shows it found, whole, and the
+         * shows they are related to, with their covers. */
+        if (KEPT) {
+            for (const m of media) {
+                KEPT.put(m);
+                for (const e of (m.relations?.edges || [])) { if (e && e.node) KEPT.put(e.node, null, true); }
+            }
+        }
+        return media.map(m => ({
             anilist_id: m.id,
             title_english: m.title?.english || null,
             title_romaji: m.title?.romaji || null,
@@ -1158,7 +1270,7 @@ async function getTrendingFallback(mode = 'sub') {
             name,
             title_english: m.title?.english || null,
             episodes: eps,
-            type: m.format === 'MOVIE' ? 'movie' : eps > 0 && eps <= 12 ? 'short' : 'series',
+            type: showTypeOf(eps, m.format) || 'series',
             cover: m.coverImage?.large || null,
             description: (m.description || '').replace(/<[^>]+>/g, ''),
             source: 'anilist'
@@ -1182,7 +1294,7 @@ async function getDailyPopular(mode = 'sub') {
         if (!show) continue;
         const epCount = show.availableEpisodes?.[mode] || 0;
         if (epCount > 0) {
-            const type = epCount === 1 ? 'movie' : epCount <= 12 ? 'short' : 'series';
+            const type = showTypeOf(epCount) || 'short';
             results.push({ id: show._id, name: show.name, episodes: epCount, type });
         }
     }
@@ -1197,22 +1309,84 @@ async function getDailyPopular(mode = 'sub') {
         } catch { /* leave empty; the UI reports it */ }
     }
 
-    // Attach covers
+    /* Covers and details. ⚠ ONE QUESTION FIRST: AniList's own trending list, fifty shows
+     * with everything about them, charged 1. What is popular on AllAnime today is mostly
+     * what is trending there, so most of this list is answered by it. It used to ask
+     * about the first fifteen rows by name (eight of them a call now, each charged as a
+     * request) and the last ten rows were never asked about at all. Names the trending
+     * list does not hold are asked for, eight at most; the page asks for the rest later
+     * (the cover fill in ani-mate-ui.js). */
     try {
-        const titles = results.slice(0, 15).map(r => r.name);
-        const anilistData = await getAniListCovers(titles);
-        for (const r of results) {
-            const info = anilistData[r.name];
-            r.cover = r.cover || info?.cover || null;
-            r.description = r.description || info?.description || null;
-            r.title_english = r.title_english || info?.title_english || null;
-        }
+        try { await primeTrending(); } catch (e) { /* the names below still get asked */ }
+        const anilistData = await getAniListCovers(results.map(r => r.name), 8);
+        for (const r of results) applyInfo(r, anilistData[r.name]);
     } catch { /* non-critical */ }
 
     return results;
 }
 
+/** AniList's trending list, kept: fifty shows for one question. Asked at most once in
+ *  half an hour, and only while there is room to spare. */
+let trendingPrimedAt = 0;
+async function primeTrending() {
+    if (!KEPT || !window.AniMateKept || Date.now() - trendingPrimedAt < 30 * 60 * 1000) return;
+    const json = await anilistPost('query { Page(page: 1, perPage: 50) { media(type: ANIME, sort: [TRENDING_DESC]) { '
+        + window.AniMateKept.FIELDS + ' } } }', {}, 8000, 'spare');
+    if (!json || !json.data) return;                    // not asked, or no answer: ask again next time
+    trendingPrimedAt = Date.now();
+    for (const m of ((json.data.Page && json.data.Page.media) || [])) KEPT.put(m);
+}
+
+/** Put what AniList said about a name onto a row, where the row has nothing, and give
+ *  the row its type again. One place for it: the daily list and the page's cover fill. */
+function applyInfo(r, info) {
+    if (!r || !info || !info.answered) return r;
+    if (!r.cover) r.cover = info.cover || null;
+    if (!r.cover_color) r.cover_color = info.cover_color || null;
+    if (!r.description) r.description = info.description || null;
+    if (!r.title_english) r.title_english = info.title_english || null;
+    if ((!Array.isArray(r.genres) || !r.genres.length) && Array.isArray(info.genres) && info.genres.length) {
+        r.genres = info.genres.filter((g) => info.adult || g !== 'Hentai');
+    }
+    if (!r.anilist_id && info.anilist_id) r.anilist_id = info.anilist_id;
+    if (!r.anilist_format && info.format) r.anilist_format = info.format;
+    if (!r.anilist_episodes && info.episodes) r.anilist_episodes = info.episodes;
+    if (!r.start_key && info.start_key) r.start_key = info.start_key;
+    if (!r.popularity && info.popularity) r.popularity = info.popularity;
+    return retypeRow(r);
+}
+
 // AniList airing schedule
+/* ── THE LAST GOOD COPY OF A DAY, KEPT. 2026-12-15 ─────────────────────────────────────
+ * RELEASES is the one screen only AniList can fill. When AniList refused, the tab said
+ * "Error: rate limited, 42s to go" over no rows. A day's schedule barely changes within
+ * a day, so every complete answer is kept (the newest seven days, in localStorage) and a
+ * day AniList will not answer for right now is answered from its kept copy: the same
+ * array, with .stale, .asOf (when it was read) and .retryIn (seconds) set on it.
+ * With no kept copy the error says how long AniList wants to be left alone (.retryIn). */
+const AIRING_KEY = 'animate_airing_v1';
+const AIRING_KEEP = 7;
+let airingKeptLoaded = false;
+function airingKeptLoad() {
+    if (airingKeptLoaded) return;
+    airingKeptLoaded = true;
+    try {
+        const j = JSON.parse(localStorage.getItem(AIRING_KEY) || 'null') || {};
+        for (const [k, v] of Object.entries(j.days || {})) {
+            if (v && Array.isArray(v.data) && !airingCache[k]) airingCache[k] = { data: v.data, at: Number(v.at) || 0 };
+        }
+    } catch (e) { /* nothing kept yet */ }
+}
+function airingKeptSave() {
+    try {
+        const keys = Object.keys(airingCache).sort((a, b) => airingCache[b].at - airingCache[a].at);
+        for (const k of keys.slice(AIRING_KEEP)) delete airingCache[k];
+        const days = {};
+        for (const k of keys.slice(0, AIRING_KEEP)) days[k] = airingCache[k];
+        localStorage.setItem(AIRING_KEY, JSON.stringify({ v: 1, days }));
+    } catch (e) { /* no room: the copy in memory still serves this visit */ }
+}
+
 async function getAiringSchedule(dateStr) {
     const now = new Date();
     // Parse date as local midnight (dateStr should be YYYY-MM-DD in local time)
@@ -1225,9 +1399,18 @@ async function getAiringSchedule(dateStr) {
     }
     const cacheKey = dateStr || target.toISOString().slice(0, 10);
 
-    if (airingCache[cacheKey] && (Date.now() - airingCache[cacheKey].at) < AIRING_CACHE_TTL) {
-        return airingCache[cacheKey].data;
+    airingKeptLoad();
+    const kept = airingCache[cacheKey] || null;
+    if (kept && (Date.now() - kept.at) < AIRING_CACHE_TTL) {
+        return kept.data;
     }
+    const staleCopy = () => {
+        const rows = kept.data.slice();
+        rows.stale = true;
+        rows.asOf = kept.at;
+        rows.retryIn = Math.min(120, Math.max(5, Math.ceil((AL_BUDGET ? AL_BUDGET.wait('anilist') : 30000) / 1000)));
+        return rows;
+    };
 
     const dayStart = Math.floor(target.getTime() / 1000);
     const dayEnd = dayStart + 86400;
@@ -1240,7 +1423,8 @@ async function getAiringSchedule(dateStr) {
             pageInfo { hasNextPage }
             airingSchedules(airingAt_greater: $gt, airingAt_lesser: $lt, sort: [TIME]) {
                 episode airingAt media {
-                    id title { romaji english } coverImage { large color } format episodes status
+                    id title { romaji english } coverImage { large color } format episodes status genres popularity
+                    startDate { year month day } seasonYear isAdult
                 }
             }
         }
@@ -1251,9 +1435,22 @@ async function getAiringSchedule(dateStr) {
     let complete = true;
     while (hasNext && page <= 10) {
         let json = null;
-        try { json = await anilistPost(gql, { page, gt: dayStart, lt: dayEnd }, 8000); }
-        catch (e) {
-            if (!allSchedules.length) throw e;          // nothing at all: the caller says so
+        try {
+            json = await anilistPost(gql, { page, gt: dayStart, lt: dayEnd }, 8000);
+            /* An error body with no data block is not an empty day either. */
+            if (!json || !json.data) throw new Error('AniList answered without data');
+        } catch (e) {
+            if (!allSchedules.length) {
+                /* Nothing at all: the kept copy of the day, or an error that says when
+                 * to ask again. */
+                if (kept) return staleCopy();
+                const wait = e && e.name === 'Refused' ? Math.ceil(e.waitMs / 1000) : 0;
+                const err = new Error(wait ? 'AniList is taking no more questions for ' + wait + ' seconds'
+                                           : 'The airing schedule could not be reached');
+                err.retryIn = Math.min(120, Math.max(5, wait || 15));
+                err.refused = !!wait;
+                throw err;
+            }
             complete = false;
             break;
         }
@@ -1263,94 +1460,52 @@ async function getAiringSchedule(dateStr) {
         page++;
     }
 
-    const results = allSchedules.map(s => ({
-        anilist_id: s.media?.id,
-        title: s.media?.title?.english || s.media?.title?.romaji || 'Unknown',
-        title_romaji: s.media?.title?.romaji,
-        episode: s.episode,
-        airingAt: s.airingAt,
-        cover: s.media?.coverImage?.large,
-        format: s.media?.format,
-        totalEpisodes: s.media?.episodes
-    }));
+    const typeOf = (window.AniMateFranchise && window.AniMateFranchise.showType) || (() => '');
+    const results = allSchedules.map(s => {
+        /* A schedule row names the show well enough to keep: titles, cover, format,
+         * genres. Only its description is missing. */
+        if (KEPT && s.media) KEPT.put(s.media, null, true);
+        return {
+            anilist_id: s.media?.id,
+            title: s.media?.title?.english || s.media?.title?.romaji || 'Unknown',
+            title_romaji: s.media?.title?.romaji,
+            episode: s.episode,
+            airingAt: s.airingAt,
+            cover: s.media?.coverImage?.large,
+            cover_color: s.media?.coverImage?.color || null,
+            genres: (s.media?.genres || []).filter((g) => s.media?.isAdult || g !== 'Hentai'),
+            popularity: s.media?.popularity || 0,
+            anilist_format: s.media?.format || null,
+            format: s.media?.format,
+            type: typeOf(s.media?.episodes, s.media?.format),
+            totalEpisodes: s.media?.episodes
+        };
+    });
 
-    if (complete) airingCache[cacheKey] = { data: results, at: Date.now() };
+    if (complete) {
+        airingCache[cacheKey] = { data: results, at: Date.now() };
+        airingKeptSave();
+        return results;
+    }
+    /* Some pages and then a refusal: a longer kept copy of the day beats a short new one. */
+    if (kept && kept.data.length > results.length) return staleCopy();
+    results.stale = true;
+    results.asOf = Date.now();
+    results.retryIn = 30;
     return results;
 }
 
-// AniList cover image + description lookup (batched)
-async function getAniListCovers(titles) {
-    const needed = titles.filter(t => {
-        if (!coverCache[t]) return true;
-        const ttl = coverCache[t].url ? COVER_CACHE_TTL : COVER_CACHE_FAIL_TTL;
-        return (Date.now() - coverCache[t].at) > ttl;
-    });
-    if (needed.length === 0) {
-        return titles.reduce((acc, t) => {
-            acc[t] = { ...(coverCache[t] || {}), cover: coverCache[t]?.url || null,
-                       cover_color: coverCache[t]?.color || null,
-                       description: coverCache[t]?.description || null,
-                       title_english: coverCache[t]?.title_english || null };
-            return acc;
-        }, {});
-    }
-
-    /* 25 titles to a request. It was 5, and AniList counts requests, not titles: a
-     * 25-row search spent five of the thirty a minute here. Measured 2026-11-12: one
-     * request with 25 of these fragments answers HTTP 200 and counts as one. */
-    for (let i = 0; i < needed.length; i += 25) {
-        const batch = needed.slice(i, i + 25);
-        try {
-            const varDefs = batch.map((_, idx) => `$s${idx}: String`).join(', ');
-            const fragments = batch.map((_, idx) => {
-                // AniList's field names are offset from their paths: medium -> /small/ 100x141,
-                // large -> /medium/ 230x325. We were asking for `medium` and rendering
-                // 100px posters. The rest rides along on a request already being made.
-                return `q${idx}: Page(perPage: 1) { media(search: $s${idx}, type: ANIME) { id title { english romaji } coverImage { large color } description(asHtml: false) genres format popularity startDate { year month day } seasonYear } }`;
-            }).join('\n');
-            const variables = {};
-            batch.forEach((title, idx) => { variables[`s${idx}`] = title; });
-
-            const gql = `query (${varDefs}) { ${fragments} }`;
-            const json = await anilistPost(gql, variables, 8000, 'spare');
-            /* Not asked: no room to spare this minute. Nothing is written down, so
-             * these titles are asked about on a later call. */
-            if (json === null) break;
-            if (!json.data) throw new Error('AniList answered without data');
-
-            batch.forEach((title, idx) => {
-                const media = json?.data?.[`q${idx}`]?.media?.[0];
-                const coverUrl = media?.coverImage?.large || null;
-                const desc = media?.description || null;
-                const titleEnglish = media?.title?.english || null;
-                coverCache[title] = { url: coverUrl, description: desc, title_english: titleEnglish,
-                                      color: media?.coverImage?.color || null,
-                                      genres: media?.genres || [],
-                                      anilist_id: media?.id || null,
-                                      format: media?.format || null,
-                                      popularity: media?.popularity || 0,
-                                      start_key: dateKey(media?.startDate, media?.seasonYear),
-                                      at: Date.now() };
-            });
-        } catch (e) {
-            /* A refusal is not "these shows have no cover". Only a real failure is
-             * remembered, for five minutes, so it is not retried for every card. */
-            if (!(e && e.name === 'Refused')) {
-                batch.forEach(title => {
-                    if (!coverCache[title]) coverCache[title] = { url: null, at: Date.now() };
-                });
-            }
-            break;
-        }
-    }
-
-    return titles.reduce((acc, t) => {
-        acc[t] = { ...(coverCache[t] || {}), cover: coverCache[t]?.url || null,
-                   cover_color: coverCache[t]?.color || null,
-                   description: coverCache[t]?.description || null,
-                   title_english: coverCache[t]?.title_english || null };
-        return acc;
-    }, {});
+// AniList cover image + description lookup, BY NAME
+/* ⛔ THIS ASKED 25 TITLES IN ONE REQUEST, "COUNTED AS ONE" ON 2026-11-12. That request is
+ * charged 25 of the 30 a minute now (measured 2026-12-15). It answers from what is kept
+ * and asks AniList only about names it was never asked about, at most `maxLookups` of
+ * them a call, in batches no larger than the room left (askNames in ani-mate-kept.js).
+ * A title that was not asked comes back with `answered` unset; ask again later. */
+async function getAniListCovers(titles, maxLookups = 8) {
+    if (KEPT) return KEPT.askNames(titles, maxLookups);
+    /* The shared store did not load (a build without ani-mate-kept.js). Nothing is asked:
+     * the rows draw without art, which is better than spending the minute on them. */
+    return (titles || []).reduce((acc, t) => { acc[t] = { cover: null, cover_color: null }; return acc; }, {});
 }
 
 // Anime info lookup (AniList primary, Jikan/MAL fallback)
@@ -1417,6 +1572,10 @@ window.API = {
     getDailyPopular,
     getAiringSchedule,
     getAniListCovers,
+    keptFor,
+    retypeRow,
+    applyInfo,
+    weekAirings,
     getAnimeInfo,
     anilistPost,
     arcsFor,

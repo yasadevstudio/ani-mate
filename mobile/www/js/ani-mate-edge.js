@@ -141,10 +141,20 @@
              * a listing with no art is still playable, and that matters more. */
             try {
                 if (window.API.getAniListCovers && hits.length) {
-                    const info = await window.API.getAniListCovers(hits.map((h) => h.name));
+                    /* ⛔ THIS ASKED ANILIST ABOUT EVERY ROW BY NAME, and AniList charges
+                     * each name as a whole request (measured 2026-12-15): a search with
+                     * 30 rows spent the minute, and RELEASES was refused after it.
+                     * ONE question first, the search itself, fifty results with the
+                     * shows they are related to: whatever it names is kept and needs no
+                     * lookup. Then by name, at most eight, for rows it did not name; the
+                     * page asks for the rest later (see the cover fill in ani-mate-ui.js). */
+                    if (window.API.searchAniList) {
+                        try { await window.API.searchAniList(query, 50); } catch (e) { /* the names below still get asked */ }
+                    }
+                    const info = await window.API.getAniListCovers(hits.map((h) => h.name), 8);
                     for (const h of hits) {
                         const i = info && info[h.name];
-                        if (!i) continue;
+                        if (!i || !i.answered) continue;       // not asked yet: asked later
                         h.cover = i.cover || null;
                         h.cover_color = i.cover_color || null;
                         h.description = i.description || null;
@@ -152,8 +162,12 @@
                         h.genres = i.genres || [];
                         h.anilist_id = i.anilist_id || null;
                         h.anilist_format = i.format || null;
+                        h.anilist_episodes = i.episodes || null;
                         h.start_key = i.start_key || 0;
                         h.popularity = i.popularity || 0;
+                        /* The edge sends a name and an id, so every row was a "SERIES":
+                         * a film too. AniList's answer says what it is. */
+                        if (window.API.retypeRow) window.API.retypeRow(h);
                     }
                 }
             } catch { /* art is optional, playing is not */ }

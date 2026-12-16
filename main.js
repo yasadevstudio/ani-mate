@@ -240,6 +240,16 @@ app.on('second-instance', () => {
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
 
+/* ⚠ A DOWNLOAD THE USER ASKED FOR TELLS THEM HOW IT WENT. It used to be: press Download,
+ * and then nothing, for as long as it took, and nothing at all if it failed (the error
+ * went to the console, and downloadUpdate()'s rejection went unhandled). Now the taskbar
+ * shows the progress, and a failure is said in a box. A failed CHECK stays quiet: being
+ * offline at start is not news. */
+let updateWanted = false;
+const updateProgress = (fraction) => {
+    try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setProgressBar(fraction); } catch (e) { /* no window */ }
+};
+
 autoUpdater.on('update-available', (info) => {
     dialog.showMessageBox(mainWindow, {
         type: 'info',
@@ -248,11 +258,23 @@ autoUpdater.on('update-available', (info) => {
         buttons: ['Download', 'Later'],
         defaultId: 0
     }).then(({ response }) => {
-        if (response === 0) autoUpdater.downloadUpdate();
+        if (response !== 0) return;
+        updateWanted = true;
+        updateProgress(0.02);
+        /* The 'error' handler below is what tells the user; this only keeps the
+         * rejection from being an unhandled one. */
+        Promise.resolve(autoUpdater.downloadUpdate()).catch(() => {});
     });
 });
 
+autoUpdater.on('download-progress', (p) => {
+    const done = Number(p && p.percent) || 0;
+    updateProgress(Math.max(0.02, Math.min(1, done / 100)));
+});
+
 autoUpdater.on('update-downloaded', () => {
+    updateWanted = false;
+    updateProgress(-1);
     dialog.showMessageBox(mainWindow, {
         type: 'info',
         title: 'Update Ready',
@@ -266,6 +288,18 @@ autoUpdater.on('update-downloaded', () => {
 
 autoUpdater.on('error', (err) => {
     console.error('[AutoUpdater]', err.message || err);
+    if (!updateWanted) return;
+    updateWanted = false;
+    updateProgress(-1);
+    const why = String((err && err.message) || err || 'no reason given').split('\n')[0].slice(0, 300);
+    dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: 'Update Not Downloaded',
+        message: 'The update could not be downloaded.',
+        detail: why + '\n\nNothing was changed. ANI-MATE will offer the update again the next time it starts.',
+        buttons: ['OK'],
+        defaultId: 0
+    }).catch(() => {});
 });
 
 app.whenReady().then(async () => {

@@ -33,6 +33,9 @@
  *                                      whole without it. Asked only while the window has
  *                                      room to spare, never waited for. Resolves null
  *                                      when it was not asked.
+ *                      ask(kind, send, { need, cost }): `cost` is what the source will
+ *                      charge for this one request, 1 unless said. See "WHAT A QUESTION
+ *                      COSTS" below. room(kind, need) says how much could be spent now.
  *     memo(opts)       what a source answered, for a few minutes. Searching for a show,
  *                      opening it and opening its next season ask for the same titles
  *                      again and again; this is what keeps that inside the count.
@@ -65,7 +68,28 @@
     /* AniList says its limit in a header on every answer: x-ratelimit-limit: 30 (a
      * minute), read 2026-11-12, with x-ratelimit-remaining beside it. A refusal is HTTP
      * 429 with retry-after. Spare lookups stop at 20, which leaves ten a minute for what
-     * someone is waiting on. */
+     * someone is waiting on.
+     *
+     * ⛔ WHAT A QUESTION COSTS. MEASURED 2026-12-15, AND IT IS NOT WHAT IT WAS.
+     * On 2026-11-12 one request carrying 25 aliased `Page(search:)` sub-queries counted as
+     * ONE. On 2026-12-15 the same shape is charged one PER SUB-QUERY:
+     *
+     *     a plain query                              left 29
+     *     ONE request, 12 aliased Page searches      left 17      (12 charged)
+     *     ONE request, Page { media(id_in: 38 ids) } charged 1
+     *     ONE request, search perPage 50             charged 1
+     *
+     * The app asked about 25 titles in one request after every search and for every
+     * favorite at start, so one search or one launch spent the minute, and everything
+     * that only AniList can answer was refused until the minute turned: the RELEASES
+     * tab showed an error and no cards, covers stayed blank, shows lost their English
+     * names and their seasons. The counter here charged that request as 1 and learned
+     * the truth from the answer's header, after the damage.
+     *
+     * So a caller now says what its request costs (the number of aliased root fields),
+     * the counter spends that much BEFORE it sends, and a request that does not fit is
+     * not sent at all. Ask by id (id_in, any number of shows for 1) wherever an id is
+     * known; ask by name only for what has no id, a few at a time. */
     const ANILIST = {
         anilist: { max: 30, spare: 20, windowMs: 61000 },
     };
@@ -112,38 +136,68 @@
                             windowMs: limits[kind].windowMs, sent: [], restUntil: 0, quietUntil: 0 };
         }
 
-        /** Milliseconds until the source will take another question of this kind. */
-        function wait(kind) {
+        /** What one request may cost: a whole number from 1 to the window's size. */
+        function costOf(kind, cost) {
+            const n = Math.floor(Number(cost) || 1);
+            return Math.max(1, Math.min(state[kind].max, n));
+        }
+
+        /** Milliseconds until the source will take a question of this kind that costs
+         *  `cost` (1 unless said). */
+        function wait(kind, cost) {
             const b = state[kind], t = now();
             while (b.sent.length && t - b.sent[0] >= b.windowMs) b.sent.shift();
             let w = Math.max(0, b.restUntil - t);
-            if (b.sent.length >= b.max) w = Math.max(w, b.sent[0] + b.windowMs - t);
+            /* How many of the oldest must leave the window before this one fits. */
+            const over = b.sent.length + costOf(kind, cost) - b.max;
+            if (over > 0) w = Math.max(w, b.sent[over - 1] + b.windowMs - t);
             return w;
+        }
+
+        /**
+         * How much could be spent right now without waiting: for someone who is waiting
+         * ('user', the default) up to the source's limit, for a spare lookup up to the
+         * spare line. 0 while the source has asked for a rest or is not answering.
+         * A caller sizes a batch of name lookups with this, so it never sends one the
+         * source would refuse whole.
+         */
+        function room(kind, need) {
+            const b = state[kind];
+            if (!b) return 0;
+            const t = now();
+            while (b.sent.length && t - b.sent[0] >= b.windowMs) b.sent.shift();
+            if (t < b.restUntil) return 0;
+            if (need === 'spare') return t < b.quietUntil ? 0 : Math.max(0, b.spare - b.sent.length);
+            return Math.max(0, b.max - b.sent.length);
         }
 
         /**
          * @param {string} kind    a key of `limits`
          * @param {() => Promise<any>} send   makes the request and resolves the parsed
          *        answer; rejects when there was no answer (a timeout, a challenge page)
-         * @param {{ need?: string }} [opts]
+         * @param {{ need?: string, cost?: number }} [opts]  `cost`: what the source
+         *        charges for this one request (AniList: the number of aliased root
+         *        fields in it). 1 when not said.
          * @returns {Promise<any>} the answer, or null for a spare question not asked
          */
         async function ask(kind, send, opts) {
             const b = state[kind];
             if (!b) throw new Error('no budget named ' + kind);
             const spare = !!opts && opts.need === 'spare';
+            const cost = costOf(kind, opts && opts.cost);
             const deadline = now() + patienceMs;
             let failures = 0;
             for (;;) {
-                const w = wait(kind);
+                const w = wait(kind, cost);
                 if (spare) {
-                    if (w > 0 || b.sent.length >= b.spare || now() < b.quietUntil) return null;
+                    if (w > 0 || b.sent.length + cost > b.spare || now() < b.quietUntil) return null;
                 } else if (w > 0) {
                     if (now() + w > deadline) throw new Refused(w);
                     await sleep(w + 50);
                     continue;
                 }
-                b.sent.push(now());
+                /* The whole cost is spent before the request leaves. */
+                for (let i = 0, t = now(); i < cost; i++) b.sent.push(t);
                 let json;
                 try {
                     json = await send();
@@ -188,7 +242,7 @@
             }
         }
 
-        return { ask, wait, note, _state: state };
+        return { ask, wait, room, note, _state: state };
     }
 
     /**

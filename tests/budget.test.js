@@ -184,6 +184,64 @@ function source(c, max) {
         ok(true, 'a missing header and an unknown budget are ignored');
     }
 
+    console.log('\nAniList charges one request with N sub-queries as N (measured 2026-12-15):');
+    {
+        /* The source, as measured: thirty a minute for the address, each aliased root
+         * field of a request charged as one, and a request that does not fit refused
+         * WHOLE with nothing learned from it. */
+        const c = clock();
+        const al = { left: 30, refused: 0, windowStart: c.t };
+        const send = (cost) => async () => {
+            if (c.t - al.windowStart >= 60000) { al.windowStart = c.t; al.left = 30; }
+            if (cost > al.left) {
+                al.refused++;
+                return { errors: [{ message: 'Too many requests, please try again in '
+                    + Math.ceil((al.windowStart + 60000 - c.t) / 1000) + ' seconds.' }] };
+            }
+            al.left -= cost; c.t += 200;
+            return { data: { ok: true, cost } };
+        };
+        const b = B.create(B.ANILIST, { now: c.now, sleep: c.sleep, patienceMs: 5000 });
+
+        eq([b.room('anilist'), b.room('anilist', 'spare')], [30, 20],
+           'room: 30 for someone waiting, 20 for spare lookups, before anything is asked');
+        ok(await b.ask('anilist', send(1), {}) !== null, 'a search is asked (1)');
+        ok(await b.ask('anilist', send(1), { need: 'spare' }) !== null, 'its details by id are asked in one request (1)');
+        eq(b.room('anilist', 'spare'), 18, 'which leaves 18 spare');
+        /* The old shape: 25 names in one request, charged 25. It must not be sent. */
+        eq(await b.ask('anilist', send(25), { need: 'spare', cost: 25 }), null,
+           'a 25-name batch does not fit the spare line and is NOT sent');
+        eq(al.refused, 0, 'so the source refused nothing');
+        const fits = b.room('anilist', 'spare');
+        ok(await b.ask('anilist', send(fits), { need: 'spare', cost: fits }) !== null,
+           'a batch the size of the room (' + fits + ') is sent');
+        eq(b.room('anilist', 'spare'), 0, 'and the spare line is reached');
+        eq(await b.ask('anilist', send(1), { need: 'spare', cost: 1 }), null, 'no more spare lookups this minute');
+        /* What someone is waiting on still has ten: the RELEASES tab, the next search. */
+        let userOk = 0;
+        for (let i = 0; i < 10; i++) { if (await b.ask('anilist', send(1), {})) userOk++; }
+        eq(userOk, 10, 'ten more questions someone is waiting on are answered');
+        eq(al.left, 0, 'the source\'s own count is at zero');
+        eq(al.refused, 0, 'and it never had to refuse');
+        let threw = null;
+        try { await b.ask('anilist', send(1), {}); } catch (e) { threw = e; }
+        ok(threw && threw.name === 'Refused' && threw.waitMs > 5000,
+           'the 31st is not sent: Refused, with the time left (' + (threw && Math.ceil(threw.waitMs / 1000)) + ' s)');
+        eq(al.refused, 0, 'still without the source refusing');
+
+        /* A cost that fits only once older questions have left the window. */
+        const c2 = clock();
+        const b2 = B.create(B.ANILIST, { now: c2.now, sleep: c2.sleep, patienceMs: 70000 });
+        for (let i = 0; i < 28; i++) { await b2.ask('anilist', async () => ({ data: 1 }), {}); c2.t += 1000; }
+        eq(b2.room('anilist'), 2, '28 spent over 28 seconds: room for 2');
+        const w = b2.wait('anilist', 5);
+        ok(w > 0 && w <= 61000 - 25000, 'a request costing 5 waits for the three oldest to leave (' + Math.round(w / 1000) + ' s), not for the whole window');
+        const t0 = c2.t;
+        ok(await b2.ask('anilist', async () => ({ data: 1 }), { cost: 5 }) !== null, 'and is then asked');
+        ok(c2.t - t0 >= w, 'after waiting that long');
+        eq(b2.wait('anilist', 99) > 0, true, 'a cost beyond the window\'s size is treated as the whole window, not as never');
+    }
+
     console.log('\nthe memory of answers:');
     {
         const c = clock();

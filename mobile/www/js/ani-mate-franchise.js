@@ -559,6 +559,81 @@
     }
 
     /**
+     * series, short or movie: the three kinds the search page sorts shows into and the
+     * TYPE filter picks from. ONE RULE, HERE, for every list on both platforms.
+     *
+     * ⛔ IT WAS WRITTEN OUT THREE TIMES IN THE SERVER, for rows that come with an episode
+     * count from the catalog. A favorite, a history row and a row of the airing schedule
+     * had no type at all, and the TYPE filter hides what is not of the chosen type: with
+     * any type chosen, RELEASES, FAVS and CONTINUE drew no cards. Found 2026-12-15.
+     *
+     *   a film (AniList format MOVIE), or one episode ......... movie
+     *   up to twelve episodes ................................. short
+     *   more, or a TV show whose length is not known yet ....... series
+     *
+     * ⚠ ONE EPISODE IS A FILM OR A SPECIAL, UNLESS ANILIST SAYS THE SHOW IS A TV SERIES:
+     * then it has only begun. The count a catalog row comes with is how many episodes
+     * are OUT, so in the first week of a season every new show was a "MOVIE", on DAILY
+     * and in a search, and the TYPE filter put it with the films.
+     *
+     * Returns '' when nothing is known; a caller must not hide a row for that.
+     */
+    function showType(episodes, format) {
+        const fmt = String(format || '').toUpperCase();
+        if (fmt === 'MOVIE') return 'movie';
+        const n = Number(episodes);
+        if (isFinite(n) && n > 1) return n <= 12 ? 'short' : 'series';
+        if (n === 1 && fmt !== 'TV' && fmt !== 'TV_SHORT') return 'movie';
+        if (fmt === 'TV' || fmt === 'ONA') return 'series';
+        if (fmt === 'TV_SHORT' || fmt === 'OVA' || fmt === 'SPECIAL' || fmt === 'MUSIC') return 'short';
+        return '';
+    }
+
+    /**
+     * Give a row the type the best that is known about it says: the LARGER of the
+     * catalog's episode count and AniList's total, and the format. A show that is airing
+     * has few episodes out and a known length; a catalog entry can hold two seasons that
+     * AniList lists apart. The row keeps the type it has when nothing better is known.
+     * Call it once a row's AniList details have been put on it. Returns the row.
+     */
+    function retype(row) {
+        if (!row) return row;
+        const n = Math.max(Number(row.episodes) || 0, Number(row.anilist_episodes) || 0);
+        const t = showType(n, row.anilist_format);
+        if (t) row.type = t;
+        return row;
+    }
+
+    /**
+     * What a franchise card says under its title: how many SEASONS it holds, and how many
+     * films, OVAs and specials beside them. It said "41 SEASONS" for One Piece, which is
+     * one series and forty films and specials: the count was of everything in the group.
+     *
+     * ⚠ A ROW WITH NO FORMAT MEANS OPPOSITE THINGS IN THE TWO PLACES A GROUP IS DRAWN.
+     *   in FAVS (`stored` true)  a stored favorite not looked up yet. A star covers the
+     *                            seasons of a show (isStarMember), so it is a season
+     *                            unless its title says film, OVA or special.
+     *   in a search              a row AniList's answer did not name, which is nearly
+     *                            always a special or a recap. It is a season only when
+     *                            the season bar would draw it as one (isSeasonSpine).
+     * Counting the unknown rows of a search as seasons gave One Piece "18 SEASONS".
+     * @param {object[]} members
+     * @param {boolean} [stored] the rows are the user's own stored favorites
+     * @returns {{ seasons: number, extras: number, text: string }}
+     */
+    function groupCount(members, stored) {
+        const rows = (members || []).filter(Boolean);
+        const seasons = rows.filter(function (m) {
+            if (!stored) return isSeasonSpine(m);
+            return isStarMember(m) && formatRank(m) <= 2;
+        }).length;
+        const extras = rows.length - seasons;
+        const text = seasons >= 2 ? seasons + ' SEASONS' + (extras ? ' +' + extras : '')
+                                  : rows.length + (rows.length === 1 ? ' TITLE' : ' TITLES');
+        return { seasons: seasons, extras: extras, text: text };
+    }
+
+    /**
      * What the season bar shows for one franchise.
      *
      *   all       every row of the franchise, in display order (siblingsOf)
@@ -654,6 +729,8 @@
         siblingsOf: siblingsOf,
         poolOf: poolOf,
         stripOf: stripOf,
+        showType: showType, retype: retype,
+        groupCount: groupCount,
         FORMAT_RANK: FORMAT_RANK,
         MARKERS: MARKERS,
         PATTERNS: PATTERNS,

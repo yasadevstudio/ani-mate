@@ -328,5 +328,51 @@ ok(FR.PATTERNS.indexOf('dragon ball') >= 0 && FR.PATTERNS.indexOf("jojo's bizarr
     ok(!/'jujutsu kaisen'/.test(phone), 'nor does the phone');
 }
 
+{
+    /* series, short or movie: one rule for every list (2026-12-15). */
+    eq([FR.showType(24), FR.showType(13), FR.showType(12), FR.showType(2), FR.showType(1)],
+       ['series', 'series', 'short', 'short', 'movie'], 'showType: by episode count, as the search page has always sorted');
+    eq([FR.showType(3, 'MOVIE'), FR.showType(null, 'MOVIE'), FR.showType(120, 'movie')], ['movie', 'movie', 'movie'],
+       'showType: a film is a movie whatever its count');
+    eq([FR.showType(null, 'TV'), FR.showType(0, 'ONA'), FR.showType(undefined, 'OVA'), FR.showType('', 'SPECIAL')],
+       ['series', 'series', 'short', 'short'], 'showType: with no count, the format decides');
+    eq([FR.showType(null, null), FR.showType('?', ''), FR.showType(), FR.showType(-3)], ['', '', '', ''],
+       'showType: nothing known is an empty answer, never a guess');
+    eq(FR.showType('12', 'TV'), 'short', 'showType: a count that arrives as text is read as a number');
+    eq([FR.showType(1, 'TV'), FR.showType(1, 'TV_SHORT'), FR.showType(1, 'ONA'), FR.showType(1, 'SPECIAL'), FR.showType(1, null)],
+       ['series', 'short', 'movie', 'movie', 'movie'],
+       'showType: ONE episode is a film or a special, unless AniList says it is a TV show, which has then only begun');
+    /* retype: a row, once its AniList details are on it. */
+    const typed = (row) => FR.retype(Object.assign({}, row)).type;
+    eq(typed({ episodes: 1, type: 'movie', anilist_format: 'TV', anilist_episodes: 12 }), 'short',
+       'retype: one episode out of a twelve-episode TV show is a short series, not a movie');
+    eq(typed({ episodes: 1, type: 'movie', anilist_format: 'TV' }), 'series', 'retype: one episode out of a TV show of unknown length is a series');
+    eq(typed({ episodes: 3, type: 'short', anilist_format: 'TV', anilist_episodes: 24 }), 'series',
+       'retype: three out of twenty-four is a series (the catalog count is what is OUT)');
+    eq(typed({ episodes: 24, type: 'series', anilist_format: 'TV', anilist_episodes: 12 }), 'series',
+       'retype: a catalog entry of 24 that AniList lists as a season of 12 stays what the catalog has');
+    eq(typed({ episodes: 1, type: 'movie', anilist_format: 'MOVIE' }), 'movie', 'retype: a film stays a film');
+    eq(typed({ episodes: 0, type: 'series', anilist_format: 'MOVIE' }), 'movie', 'retype: a row that came with no count and is a film is a movie');
+    eq(typed({ episodes: 0, type: 'series' }), 'series', 'retype: nothing better known, the row keeps the type it has');
+    eq(FR.retype(null), null, 'retype: no row, no crash');
+
+    const R2 = (name, f) => ({ id: name, name, anilist_format: f });
+    eq(FR.groupCount([R2('One Piece', 'TV'), R2('One Piece Film: Red', 'MOVIE'), R2('One Piece: Episode of Nami', 'SPECIAL')]).text,
+       '3 TITLES', 'groupCount: one series and its films is not "3 SEASONS"');
+    eq(FR.groupCount([R2('Beastars', 'TV'), R2('Beastars Season 2', 'TV'), R2('Beastars Movie', 'MOVIE')]).text,
+       '2 SEASONS +1', 'groupCount: two seasons and a film');
+    eq(FR.groupCount([R2('Kusuriya no Hitorigoto'), R2('Kusuriya no Hitorigoto 2nd Season'), R2('Kusuriya no Hitorigoto 3rd Season')], true).text,
+       '3 SEASONS', 'groupCount: stored favorites with no format yet still count as seasons');
+    eq(FR.groupCount([R2('Beastars', 'TV'), R2('Beastars Season 2', 'TV'), R2('BEASTARS FINAL SEASON Part 1', 'ONA'), R2('BEASTARS FINAL SEASON Part 2', 'ONA')], true).text,
+       '4 SEASONS', 'groupCount: a season that was released online (ONA) is a season');
+    eq(FR.groupCount([R2('One Piece', 'TV'), R2('One Piece: Barto no Himitsu no Heya!'), R2('One Piece: Recap'), R2('Uchida Shungiku no One Piece'),
+                      R2('One Piece Film: Red', 'MOVIE')]).text,
+       '5 TITLES', 'groupCount: in a search, rows AniList did not name are not counted as seasons');
+    eq(FR.groupCount([R2('Kusuriya no Hitorigoto', 'TV'), R2('Kusuriya no Hitorigoto 2nd Season'), R2('Kusuriya Gaiden')]).text,
+       '2 SEASONS +1', 'groupCount: in a search, an unnamed row whose title says "2nd Season" is one');
+    eq(FR.groupCount([R2('Akira', 'MOVIE')]).text, '1 TITLE', 'groupCount: one row');
+    eq([FR.groupCount(null).text, FR.groupCount([]).text], ['0 TITLES', '0 TITLES'], 'groupCount: nothing is nothing');
+}
+
 console.log('\n  ' + passes + ' passing, ' + fails + ' failing\n');
 process.exit(fails ? 1 : 0);
